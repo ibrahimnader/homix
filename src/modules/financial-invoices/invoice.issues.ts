@@ -2,7 +2,7 @@
  * «أخطاء وتصحيحات»: pure detection over SAVED invoices (draft/reviewed/frozen/transferred).
  * No IO here: the repo loads the rows, this file only decides what is wrong.
  */
-import { LINE_STATE, type InvoiceStatus } from "./invoice.constants";
+import { INVOICE_STATUS_LABELS, LINE_STATE, type InvoiceStatus } from "./invoice.constants";
 import { isHomixDelivery, notBillableReason } from "./invoice.eligibility";
 import { computeTotals, countsTowardCompanyDue, effectiveLineCents } from "./invoice.logic";
 import { toCents } from "./invoice.money";
@@ -12,7 +12,7 @@ import type { AdjustmentRow, InvoiceRow, LineRow } from "./invoice.types";
 export type IssueSeverity = "error" | "warning";
 export const ISSUE_TYPES = [
   "cross_vendor", "dup_in_invoice", "dup_cross_cycle", "dup_same_cycle",
-  "missing_operation", "both_dues", "order_changed", "net_drift",
+  "missing_operation", "both_dues", "order_changed", "net_drift", "vendor_changed",
 ] as const;
 export type IssueType = (typeof ISSUE_TYPES)[number];
 
@@ -25,18 +25,24 @@ export const ISSUE_TYPE_LABELS: Record<IssueType, string> = {
   missing_operation: "بند بدون رقم عملية",
   net_drift: "صافي الفاتورة لا يطابق البنود",
   order_changed: "الطلب اتغيّر بعد الفوترة",
+  vendor_changed: "الطلب بقى تابع لصانع تاني",
 };
 
 const SEVERITY: Record<IssueType, IssueSeverity> = {
   both_dues: "warning", cross_vendor: "error", dup_cross_cycle: "error", dup_in_invoice: "error", dup_same_cycle: "error",
-  missing_operation: "warning", net_drift: "error", order_changed: "warning",
+  missing_operation: "warning", net_drift: "error", order_changed: "warning", vendor_changed: "error",
 };
 
 export type IssueInvoice = Pick<InvoiceRow, "id" | "code" | "vendorId" | "status" | "periodEnd" | "netAmount" | "billingDay"> & { vendorName?: string | null };
 export type IssueLine = Pick<LineRow, "id" | "invoiceId" | "orderId" | "operationNumber" | "orderNumber" | "state" | "isWarehouseDelivery"
   | "fines" | "vendorDue" | "companyDue" | "finesOverride" | "vendorDueOverride" | "companyDueOverride" | "collectionTotal" | "warehouseCost" | "vendorShippingCost">
   & Partial<Pick<LineRow, "warehouseCostOverride" | "vendorShippingCostOverride" | "collectionOverride" | "companyDueKind">>;
-export type LiveOrder = { deletedAt?: Date | string | null; deliveryBy?: number | null; shipmentStatus?: number | null; status?: number | null };
+export type LiveOrder = {
+  /** vendor of the order's CURRENT first live order line's product (the vendor the financial report bills the order to) */
+  currentVendorId?: number | string | null;
+  currentVendorName?: string | null;
+  deletedAt?: Date | string | null; deliveryBy?: number | null; shipmentStatus?: number | null; status?: number | null;
+};
 
 export type IssueOccurrence = {
   invoiceCode: string | null; invoiceId: number; invoiceStatus: InvoiceStatus; lineId: number | null; orderId: number | null;
@@ -200,6 +206,25 @@ export const detectInvoiceIssues = (input: DetectInput): InvoiceIssue[] => {
     }
     if (!reason && live && Boolean(line.isWarehouseDelivery) !== isLiveDeliveryWarehouse(live)) reason = "نوع التسليم اتغيّر (مخزن/بائع) بعد الفوترة";
     if (reason) push("order_changed", `${line.id}`, { details: reason, line, occurrences: here, vendor: invoice });
+  }
+
+  /* ---- vendor changed (9): a counted line whose order now belongs to another vendor than the invoice's ---- */
+  for (const line of input.lines) {
+    if (!isCounted(line)) continue;
+    const invoice = invoiceById.get(Number(line.invoiceId));
+    if (!invoice || !input.scopeInvoiceIds.has(Number(invoice.id))) continue;
+    const live = input.orders.get(Number(line.orderId));
+    const currentVendorId = Number(live?.currentVendorId);
+    if (!live || live.deletedAt || !Number.isFinite(currentVendorId) || currentVendorId <= 0 || currentVendorId === Number(invoice.vendorId)) continue;
+    const oldName = invoice.vendorName || `#${invoice.vendorId}`;
+    const newName = live.currentVendorName || `#${currentVendorId}`;
+    const hint = invoice.status === "draft" ? "احذف السطر من المسودة"
+      : invoice.status === "transferred" ? `الفاتورة اتحوّلت: سوّيها بتعديل يدوي في الدورة الجاية (اخصم من ${oldName} وأضف لـ ${newName})`
+        : "رجّع الفاتورة لمعلّقة ثم احذف السطر";
+    push("vendor_changed", `${line.id}`, {
+      details: `الطلب على فاتورة ${oldName} (${invoice.code ?? `#${invoice.id}`} — ${INVOICE_STATUS_LABELS[invoice.status] ?? invoice.status}) وبقى تابع لصانع ${newName} — ${hint}`,
+      line, occurrences: [occurrenceOf(line, invoice)], vendor: invoice,
+    });
   }
 
   /* ---- drift (8) ---- */

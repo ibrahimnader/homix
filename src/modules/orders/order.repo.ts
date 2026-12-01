@@ -42,6 +42,7 @@ import { calculateVendorDeliverySettlement, calculateWarehouseDeliverySettlement
 import { listManagedOptions, MANAGED_OPTION_GROUP, replaceManagedOptions } from "../settings/managed-options";
 import { SHIPMENT_STATUS, SHIPMENT_STATUS_LABELS } from "../shipments/shipment.constants";
 import { lookupInvoiceLockedOrders } from "./order-regression-gate";
+import { findNonDraftInvoiceLocks, type NonDraftInvoiceLock } from "../financial-invoices/invoice.order-lock";
 
 const { sequelize } = require("../../infrastructure/database");
 const orderModel = require("../../../app/modules/order/order.model");
@@ -588,6 +589,11 @@ export class OrderRepository {
   /** Invoice statuses (reviewed / frozen / transferred) of the active financial-invoice lines each order sits on. */
   public findInvoiceLockedOrders(orderIds: number[]): Promise<Map<number, string[]>> {
     return lookupInvoiceLockedOrders(orderIds);
+  }
+
+  /** Counted lines of these orders on reviewed / frozen / transferred invoices (vendor-change guard). */
+  public findNonDraftInvoiceLocks(orderIds: number[]): Promise<NonDraftInvoiceLock[]> {
+    return findNonDraftInvoiceLocks(orderIds);
   }
 
   public async findOrderEntities(orderIds: number[]): Promise<unknown[]> {

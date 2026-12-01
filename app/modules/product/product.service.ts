@@ -1,6 +1,8 @@
 import { Op } from "sequelize";
 
 import { env } from "../../../src/config/env";
+import { findNonDraftInvoiceLocksForProduct } from "../../../src/modules/financial-invoices/invoice.order-lock";
+import { logger } from "../../../src/shared/logger";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../../src/shared/errors";
 import {
   cloneVariantWithoutIds,
@@ -465,12 +467,23 @@ class ProductsService {
           }
 
           if (existingProduct) {
+            /* Re-pointing the product to another vendor would move every order billed through it (first line) off its
+               reviewed / frozen / transferred invoice: keep the current vendor in that case and say so in the log. */
+            let nextVendorId = product.vendorId;
+            const currentVendorId = existingProduct.vendorId;
+            if (currentVendorId && Number(currentVendorId) !== Number(product.vendorId)) {
+              const locks = await findNonDraftInvoiceLocksForProduct(Number(existingProduct.id), Number(product.vendorId));
+              if (locks.length > 0) {
+                nextVendorId = currentVendorId;
+                logger.warn({ invoices: locks.map((lock) => lock.invoiceCode ?? lock.invoiceId), newVendorId: product.vendorId, productId: existingProduct.id }, "product vendor change skipped: orders on non-draft financial invoices");
+              }
+            }
             await existingProduct.update({
               image: product.image,
               title: product.title,
               typeId: product.typeId,
               variants: product.variants,
-              vendorId: product.vendorId,
+              vendorId: nextVendorId,
             });
             return existingProduct;
           }

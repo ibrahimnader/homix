@@ -14,6 +14,7 @@ import {
   REGRESSION_FORBIDDEN_CODE, REGRESSION_NEEDS_CONFIRMATION_CODE, type OrderRegression,
 } from "./order-regression-guard";
 import type { LegacyOrderResponse, OrderDetailsResponse, OrderFinancialReportQuery, OrderFinancialReportResponse, OrderListQuery, OrderListResponse, OrderMetaResponse, OrderMutationPayload, OrderRequestUser, OrderSummaryResponse } from "./order.types";
+import { refuseVendorChangeOnLocks } from "../financial-invoices/invoice.order-lock.logic";
 import { netDirectionLabel } from "../financial-invoices/invoice.constants";
 import { isCountedOrder, liveExportReport as toLiveExportReport, LINE_STATE_LABELS, type ExportReport } from "../financial-invoices/invoice.export-overlay";
 import type { Response } from "express";
@@ -181,6 +182,12 @@ export class OrderService {
     const scopedPayload = restrictVendorOrderPayload(payload as OrderMutationPayload, user);
     assertFinancialEditAllowed(payload as Record<string, unknown>, user, existingOrder ? toPlain(existingOrder) : null);
     const normalizedPayload = normalizeOrderMutationPayload(scopedPayload, toPlain(existingOrder));
+    /* A vendorId edit copies the order's products to the other vendor (legacy writer): it moves the order's billing vendor.
+       Refused (409, before any write) while the order has a counted line on a reviewed / frozen / transferred invoice. */
+    const requestedVendorId = Number((normalizedPayload as Record<string, unknown>).vendorId);
+    if (existingOrder && Number.isInteger(requestedVendorId) && requestedVendorId > 0 && !isVendorUser(user)) {
+      refuseVendorChangeOnLocks(await this.orderRepository.findNonDraftInvoiceLocks([orderId]), requestedVendorId);
+    }
     const confirmedRegressions = existingOrder
       ? await this.assertRegressionConfirmed([existingOrder], normalizedPayload as Record<string, unknown>, confirmRegression, user)
       : [];

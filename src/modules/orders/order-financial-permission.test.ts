@@ -209,7 +209,7 @@ describe("order financial edit permission", () => {
 
     it("legacy EditOrderModal on a PAID order re-sends the displayed 0 for toBeCollected", async () => {
       const paid = { ...STORED, paymentStatus: 2 };
-      const repository = { findOrderEntity: jest.fn().mockResolvedValue(paid), findOrderEntities: jest.fn().mockResolvedValue([]) };
+      const repository = { findNonDraftInvoiceLocks: jest.fn().mockResolvedValue([]), findOrderEntity: jest.fn().mockResolvedValue(paid), findOrderEntities: jest.fn().mockResolvedValue([]) };
       const gateway = { updateOrder: jest.fn().mockResolvedValue({ data: { id: 7 }, status: true, statusCode: 200 }) };
       const service = new OrderService(repository as never, gateway as never);
       await expect(

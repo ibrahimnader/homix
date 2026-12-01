@@ -101,8 +101,18 @@ export class InvoiceIssuesRepository {
 
     const orders = new Map<number, LiveOrder>();
     for (const part of chunks(orderIds)) {
+      /* One lateral first-line lookup per order, only for the orders on the scoped invoices. Same rule as the pending-shipments
+         query and getFinancialReport (first live order line by id -> its product's vendor). */
       const rows = await sequelize.query<LiveOrder & { id: number }>(
-        `SELECT id, status, "deletedAt", "deliveryBy", "shipmentStatus" FROM orders WHERE id IN (:part)`,
+        `SELECT o.id, o.status, o."deletedAt", o."deliveryBy", o."shipmentStatus",
+                fl."vendorId" AS "currentVendorId", v.name AS "currentVendorName"
+         FROM orders o
+         LEFT JOIN LATERAL (
+           SELECT p."vendorId" FROM "orderLines" ol JOIN products p ON p.id = ol."productId"
+           WHERE ol."orderId" = o.id AND ol."deletedAt" IS NULL ORDER BY ol.id LIMIT 1
+         ) fl ON TRUE
+         LEFT JOIN vendors v ON v.id = fl."vendorId"
+         WHERE o.id IN (:part)`,
         { replacements: { part }, type: QueryTypes.SELECT },
       );
       for (const row of rows) orders.set(Number(row.id), row);

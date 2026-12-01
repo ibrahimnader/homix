@@ -127,3 +127,36 @@ describe("check 7: saved line whose order is no longer billable", () => {
     expect(one({ ...liveOk, deliveryBy: 2, shipmentStatus: null })[0]!.details).toContain("نوع التسليم");
   });
 });
+
+describe("check 9: order now belongs to another vendor (vendor_changed)", () => {
+  const withVendor = (status: IssueInvoice["status"], currentVendorId: number | null, over: Partial<IssueLine> = {}, live: Partial<LiveOrder> = {}) =>
+    run([inv(1, 1, "2026-10-28", { status, vendorName: "Couch" })], [ln(1, 10, "OP1", over)],
+      new Map([[10, { ...liveOk, currentVendorId, currentVendorName: "baitut", ...live }]]));
+
+  test("same vendor, no first line or deleted order: nothing", () => {
+    expect(withVendor("draft", 1)).toEqual([]);
+    expect(withVendor("draft", null)).toEqual([]);
+    expect(types(withVendor("draft", 2, {}, { deletedAt: "2026-10-30" }))).toEqual(["order_changed"]);
+  });
+  test("is an ERROR naming both vendors and the invoice status", () => {
+    const [issue] = withVendor("draft", 2);
+    expect(issue).toMatchObject({ severity: "error", type: "vendor_changed", typeLabel: "الطلب بقى تابع لصانع تاني", vendorName: "Couch" });
+    expect(issue!.details).toContain("Couch");
+    expect(issue!.details).toContain("baitut");
+    expect(issue!.details).toContain("INV-1");
+    expect(issue!.details).toContain("معلّقة");
+  });
+  test("fix hint depends on the status", () => {
+    expect(withVendor("draft", 2)[0]!.details).toContain("احذف السطر من المسودة");
+    for (const status of ["reviewed", "frozen"] as const) expect(withVendor(status, 2)[0]!.details).toContain("رجّع الفاتورة لمعلّقة ثم احذف السطر");
+    const transferred = withVendor("transferred", 2)[0]!.details;
+    expect(transferred).toContain("الفاتورة اتحوّلت: سوّيها بتعديل يدوي في الدورة الجاية (اخصم من Couch وأضف لـ baitut)");
+  });
+  test("counts frozen lines, ignores deferred/removed lines and out-of-scope invoices", () => {
+    expect(types(withVendor("reviewed", 2, { state: "frozen" }))).toEqual(["vendor_changed"]);
+    expect(withVendor("reviewed", 2, { state: "deferred" })).toEqual([]);
+    expect(withVendor("reviewed", 2, { state: "removed" })).toEqual([]);
+    const live = new Map([[10, { ...liveOk, currentVendorId: 2, currentVendorName: "baitut" }]]);
+    expect(run([inv(1, 1, "2026-10-28")], [ln(1, 10, "OP1")], live, [])).toEqual([]);
+  });
+});

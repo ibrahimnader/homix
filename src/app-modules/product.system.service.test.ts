@@ -8,7 +8,7 @@ const PRODUCT_SERVICE_PATH = path.join(ROOT, "app/modules/product/product.servic
 type FakeProduct = Record<string, any>;
 
 /** In-memory stand-ins for the Sequelize models, enough to exercise create/duplicate/sync. */
-const buildService = (seed: FakeProduct[] = []) => {
+const buildService = (seed: FakeProduct[] = [], extraMocks: Record<string, unknown> = {}) => {
   const products: FakeProduct[] = seed.map((product) => ({ ...product }));
   let nextId = 100;
   const links: FakeProduct[] = [];
@@ -45,6 +45,7 @@ const buildService = (seed: FakeProduct[] = []) => {
     "../helpers/shopifyHelper": { importData: jest.fn(), splitArrayToChunks: jest.fn() },
     "../vendor/vendor.model": { findByPk: jest.fn(async (id: number) => vendors.find((vendor) => vendor.id === id) ?? null) },
     "../vendor/vendor.service": { getExistingVendorsMap: jest.fn().mockResolvedValue({ "ركنة": { id: 4 } }) },
+    ...extraMocks,
     "./product.model": ProductModel,
     "./productType.model": {
       bulkCreate: jest.fn().mockResolvedValue([]),
@@ -240,5 +241,27 @@ describe("getProductsMappedByShopifyIds with local keys", () => {
     const { service, ProductModel } = buildService();
     (ProductModel as any).findAll = jest.fn().mockResolvedValue([]);
     await expect(service.getProductsMappedByShopifyIds(["local:404"])).rejects.toMatchObject({ statusCode: 404 });
+  });
+});
+
+describe("Shopify sync vs financial invoices: product vendor change", () => {
+  const LOCK_MODULE = "../../../src/modules/financial-invoices/invoice.order-lock";
+  const sync = async (locks: unknown[]) => {
+    const findLocks = jest.fn().mockResolvedValue(locks);
+    const update = jest.fn().mockResolvedValue({});
+    const { service } = buildService([{ ...shopifyProduct(), id: 55, isSystemCreated: false, update }],
+      { [LOCK_MODULE]: { findNonDraftInvoiceLocksForProduct: findLocks } });
+    await service.saveProductToDB([{ ...shopifyProduct(), id: 7001, product_type: "", variants: [], vendor: "آخر" }] as never, { "آخر": { id: 9 } } as never, {} as never);
+    return { findLocks, written: update.mock.calls[0]![0] as FakeProduct };
+  };
+
+  it("keeps the current vendor when the product's orders sit on a reviewed/frozen/transferred invoice", async () => {
+    const { findLocks, written } = await sync([{ invoiceCode: "INV-0063", invoiceId: 63, invoiceVendorId: 4, orderId: 7, status: "reviewed" }]);
+    expect(findLocks).toHaveBeenCalledWith(55, 9);
+    expect(written.vendorId).toBe(4);
+  });
+  it("applies the new vendor when nothing is locked (no invoice / draft)", async () => {
+    const { written } = await sync([]);
+    expect(written.vendorId).toBe(9);
   });
 });

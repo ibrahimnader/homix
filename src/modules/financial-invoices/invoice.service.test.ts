@@ -37,7 +37,7 @@ const makeRepo = (current: InvoiceRow = invoice()) => {
     findLockedOrderIds: jest.fn(async () => new Set<number>()),
     findOrderForInvoicing: jest.fn(),
     insertAdjustment: jest.fn(async (_i: unknown, input: Record<string, unknown>) => ({ ...input, createdAt: NOW, id: 3, removedAt: null })),
-    insertEvent: jest.fn(async () => undefined),
+    insertEvent: jest.fn(async (..._args: unknown[]) => undefined),
     insertLines: jest.fn(async (_i: unknown, snapshots: Array<{ orderId: number }>) => snapshots.map((row) => row.orderId)),
     listAdjustments: jest.fn(async () => state.adjustments),
     listLines: jest.fn(async () => state.lines),
@@ -118,11 +118,65 @@ describe("generate", () => {
   });
 });
 
+const closedReport = () => jest.fn(async () => report("2026-10-28T21:59:59.999Z"));
+
+describe("review refreshes the stale snapshot", () => {
+  // 35850-like: stored with the old formula (vendorDue 0 / companyDue 11552); the live report now says 22447 / 0
+  const staleLine = () => lineRow({ collectionTotal: 1000, companyDue: 11552, finesOverride: 7, id: 11, orderId: 100, vendorDue: 0 });
+  const liveReport = () => jest.fn(async () => report("2026-10-28T21:59:59.999Z", [{ ...reportOrder(100, 22447), companyDue: 0 }, reportOrder(101)]));
+
+  test("transition draft -> reviewed refreshes counted lines (overrides/states preserved) before totals and audits the count", async () => {
+    const { repo, state } = makeRepo();
+    state.lines = [staleLine(), lineRow({ id: 12, orderId: 101 }), lineRow({ id: 13, orderId: 102, state: "removed", vendorDue: 1 })];
+    await service(repo, liveReport()).transition(1, "reviewed", {}, actor);
+    expect(repo.refreshLineSnapshot).toHaveBeenCalledTimes(1);
+    expect(repo.refreshLineSnapshot).toHaveBeenCalledWith(11, expect.objectContaining({ companyDue: 0, orderId: 100, vendorDue: 22447 }), expect.anything());
+    expect(repo.setLineOverrides).not.toHaveBeenCalled();
+    expect(repo.setLineState).not.toHaveBeenCalled();
+    const reviewed = repo.insertEvent.mock.calls.map((call) => call[0] as { action: string; detail: { refreshedLines?: number } }).find((event) => event.action === "invoice.reviewed")!;
+    expect(reviewed.detail.refreshedLines).toBe(1);
+    expect(repo.refreshLineSnapshot.mock.invocationCallOrder[0]).toBeLessThan(repo.updateInvoiceFields.mock.invocationCallOrder[0]!);
+  });
+
+  test("an already-fresh invoice changes nothing and reports 0 refreshed lines", async () => {
+    const { repo, state } = makeRepo();
+    state.lines = [lineRow(), lineRow({ id: 12, orderId: 101 })];
+    await service(repo, closedReport()).transition(1, "reviewed", {}, actor);
+    expect(repo.refreshLineSnapshot).not.toHaveBeenCalled();
+    const reviewed = repo.insertEvent.mock.calls.map((call) => call[0] as { action: string; detail: { refreshedLines?: number } }).find((event) => event.action === "invoice.reviewed")!;
+    expect(reviewed.detail.refreshedLines).toBe(0);
+  });
+
+  test("reviewLive refreshes the stale snapshot inside the same transaction", async () => {
+    const { repo, state } = makeRepo();
+    state.lines = [staleLine()];
+    repo.upsertDraft.mockResolvedValue({ created: false, invoice: state.current });
+    await service(repo, liveReport()).reviewLive({ billingDay: 28, vendorId: 5 }, actor);
+    expect(repo.refreshLineSnapshot).toHaveBeenCalledWith(11, expect.objectContaining({ vendorDue: 22447 }), expect.anything());
+    expect(repo.transaction).toHaveBeenCalledTimes(1);
+  });
+
+  test("reviewLiveAll refreshes per vendor", async () => {
+    const { repo, state } = makeRepo();
+    state.lines = [staleLine()];
+    repo.upsertDraft.mockResolvedValue({ created: false, invoice: state.current });
+    await service(repo, liveReport()).reviewLiveAll({ billingDay: 28 }, actor);
+    expect(repo.refreshLineSnapshot).toHaveBeenCalledWith(11, expect.objectContaining({ vendorDue: 22447 }), expect.anything());
+  });
+
+  test("other transitions never fetch the report", async () => {
+    const { repo } = makeRepo(invoice({ status: "reviewed" }));
+    const getReport = jest.fn();
+    await service(repo, getReport).transition(1, "frozen", {}, actor);
+    expect(getReport).not.toHaveBeenCalled();
+  });
+});
+
 describe("transition", () => {
   test("draft -> reviewed assigns a code once, freezes totals, and audits", async () => {
     const { repo, state } = makeRepo();
     state.lines = [lineRow()];
-    const dto = await service(repo).transition(1, "reviewed", {}, actor);
+    const dto = await service(repo, closedReport()).transition(1, "reviewed", {}, actor);
     expect(repo.nextInvoiceSequence).toHaveBeenCalled();
     expect(repo.updateInvoiceFields).toHaveBeenCalledWith(1, expect.objectContaining({ code: "INV-2026-0007", reviewedAt: NOW, reviewedBy: 9, status: "reviewed" }), expect.anything());
     expect(repo.insertEvent).toHaveBeenCalledWith(expect.objectContaining({ action: "invoice.reviewed", actorId: 9, fromStatus: "draft", toStatus: "reviewed" }), expect.anything());
@@ -132,10 +186,10 @@ describe("transition", () => {
   test("keeps the existing code on re-review and refuses empty invoices", async () => {
     const withCode = makeRepo(invoice({ code: "INV-2026-0001" }));
     withCode.state.lines = [lineRow()];
-    await service(withCode.repo).transition(1, "reviewed", {}, actor);
+    await service(withCode.repo, closedReport()).transition(1, "reviewed", {}, actor);
     expect(withCode.repo.nextInvoiceSequence).not.toHaveBeenCalled();
     const empty = makeRepo();
-    await expect(service(empty.repo).transition(1, "reviewed", {}, actor)).rejects.toThrow(/فارغة/);
+    await expect(service(empty.repo, closedReport()).transition(1, "reviewed", {}, actor)).rejects.toThrow(/فارغة/);
     expect(empty.repo.updateInvoiceFields).not.toHaveBeenCalled();
   });
 
@@ -320,7 +374,7 @@ describe("cycleOverview (live report overlay)", () => {
     expect(repo.listCycleInvoices).toHaveBeenCalledWith({
       periodEndFrom: "2026-10-27T21:00:00.000Z", periodEndTo: "2026-10-28T20:59:59.999Z", statuses: undefined, vendorId: 5,
     });
-    expect(repo.listCycleOverlayLines).toHaveBeenCalledWith([]);
+    expect(repo.listCycleOverlayLines).toHaveBeenCalledWith([], []);
   });
 
   test("vendors: forced to their own reviewed/transferred invoices, counted lines only, no internal notes", async () => {

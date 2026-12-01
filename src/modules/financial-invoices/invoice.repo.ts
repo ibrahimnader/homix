@@ -399,8 +399,9 @@ export class InvoiceRepository {
    * Lines the live report cannot reproduce on its own: overridden amounts, lines that are not counted
    * (frozen/deferred/removed) and lines whose order falls outside the invoice's own cycle window
    * (deferred pick-ups, manually added orders).
+   * `savedInvoiceIds` (reviewed/frozen/transferred/consolidated invoices) return EVERY line: their saved amounts replace the live report.
    */
-  public listCycleOverlayLines(invoiceIds: number[]): Promise<Array<LineRow & { effectiveInvoiceId: number | string; outsideCycle: boolean; vendorId: number }>> {
+  public listCycleOverlayLines(invoiceIds: number[], savedInvoiceIds: number[] = []): Promise<Array<LineRow & { effectiveInvoiceId: number | string; outsideCycle: boolean; vendorId: number }>> {
     if (invoiceIds.length === 0) return Promise.resolve([]);
     // lines moved onto a consolidated invoice are attributed to the source invoice (cycle) they came from
     return sequelize.query<LineRow & { effectiveInvoiceId: number | string; outsideCycle: boolean; vendorId: number }>(
@@ -410,12 +411,12 @@ export class InvoiceRepository {
        JOIN financial_invoices i ON i.id = COALESCE(l."sourceInvoiceId", l."invoiceId")
        LEFT JOIN orders o ON o.id = l."orderId"
        WHERE ((l."invoiceId" IN (:invoiceIds) AND l."sourceInvoiceId" IS NULL) OR l."sourceInvoiceId" IN (:invoiceIds))
-         AND (l."finesOverride" IS NOT NULL OR l."vendorDueOverride" IS NOT NULL OR l."companyDueOverride" IS NOT NULL
+         AND (i.id IN (:savedIds) OR l."finesOverride" IS NOT NULL OR l."vendorDueOverride" IS NOT NULL OR l."companyDueOverride" IS NOT NULL
               OR l."warehouseCostOverride" IS NOT NULL OR l."collectionOverride" IS NOT NULL OR l."vendorShippingCostOverride" IS NOT NULL
               OR l.state <> 'included'
               OR o.id IS NULL OR COALESCE(o."deliveryDate", o."updatedAt") < i."periodStart" OR COALESCE(o."deliveryDate", o."updatedAt") > i."periodEnd")
        ORDER BY l.id`,
-      { replacements: { invoiceIds }, type: QueryTypes.SELECT },
+      { replacements: { invoiceIds, savedIds: savedInvoiceIds.length ? savedInvoiceIds : [0] }, type: QueryTypes.SELECT },
     );
   }
 

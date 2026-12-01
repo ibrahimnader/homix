@@ -2,6 +2,7 @@ import { PassThrough } from "stream";
 
 import type { OrderFinancialReportResponse } from "../orders/order.types";
 import { OrderService } from "../orders/order.service";
+import { computeTotals } from "./invoice.logic";
 import { InvoiceService } from "./invoice.service";
 import type { AdjustmentRow, InvoiceRow, LineRow } from "./invoice.types";
 
@@ -184,6 +185,58 @@ describe("effectiveReport (Excel export overlay)", () => {
     expect(JSON.stringify(row)).not.toContain("سبب داخلي");
     expect(JSON.stringify(row)).not.toContain("داخلي");
     expect(row.ordersCount).toBe(1);
+  });
+});
+
+describe("effectiveReport: saved invoice amounts vs live report (archive = live tab = export)", () => {
+  // order 100 = «35850-like»: the live report says vendorDue 0 / companyDue 400, the invoice stored the old formula
+  const stale = (overrides: Partial<ReturnType<typeof lineRow>> = {}) => lineRow({
+    collectionTotal: 900, companyDue: 100, fines: 5, vendorDue: 500, vendorShippingCost: 20, warehouseCost: 550, ...overrides,
+  });
+  const lines = () => [stale(), stale({ id: 12, orderId: 101 })];
+
+  it.each(["reviewed", "frozen", "transferred"])("%s invoice: every line shows the SAVED values, never the live report", async (status) => {
+    const repo = makeRepo({ included: BOTH, invoices: [invoice({ status: status as InvoiceRow["status"] })], lines: lines() });
+    const result = await svc(repo).effectiveReport(makeReport(), {});
+    expect(repo.listCycleOverlayLines).toHaveBeenCalledWith([1], [1]);
+    const row = result.fullInvoice.items[0]!;
+    for (const exported of row.exportOrders) {
+      expect(exported).toMatchObject({ collectionTotal: 900, companyDue: 100, fines: 5, vendorDue: 500, vendorShippingCost: 20, warehouseCost: 550 });
+    }
+    expect(row).toMatchObject({ collectionTotal: 1800, companyDue: 200, fines: 10, vendorDue: 1000, ordersCount: 2 });
+    // same signed net the dialog computes from the lines: Σ(vendorDue − companyDue − fines)
+    expect(row.netAmount).toBe(2 * (500 - 100 - 5));
+    expect(result.fullInvoice.summary.netAmount).toBe(790);
+    expect(result.summary.netAmount).toBe(790);
+  });
+
+  it("export net equals the archive dialog net (computeTotals of the same saved lines)", async () => {
+    const repo = makeRepo({ included: BOTH, invoices: [invoice({ status: "reviewed" })], lines: lines() });
+    const row = (await svc(repo).effectiveReport(makeReport(), {})).fullInvoice.items[0]!;
+    expect(row.netAmount).toBe(computeTotals(lines(), []).netAmount);
+  });
+
+  it("a saved override stays an override on top of the saved values", async () => {
+    const repo = makeRepo({ included: BOTH, invoices: [invoice({ status: "reviewed" })], lines: [stale({ finesOverride: 50, fines: 0 }), stale({ id: 12, orderId: 101 })] });
+    const row = (await svc(repo).effectiveReport(makeReport(), {})).fullInvoice.items[0]!;
+    expect(row.exportOrders.find((o) => o.orderId === 100)).toMatchObject({ fines: 50, overridden: ["fines"], vendorDue: 500 });
+  });
+
+  it("a draft invoice keeps the live report for lines without overrides; no saved ids are requested", async () => {
+    const repo = makeRepo({ included: BOTH, invoices: [invoice({ status: "draft" })], lines: [] });
+    const result = await svc(repo).effectiveReport(makeReport(), {});
+    expect(repo.listCycleOverlayLines).toHaveBeenCalledWith([1], []);
+    expect(result.fullInvoice.items[0]!.exportOrders.map((o) => [o.vendorDue, o.companyDue])).toEqual([[0, 400], [0, 400]]);
+  });
+
+  it("a saved invoice still lists counted orders from other cycles that the report does not contain", async () => {
+    const repo = makeRepo({
+      included: [...BOTH, { invoiceId: 1, orderId: 300 }], invoices: [invoice({ status: "reviewed" })],
+      lines: [...lines(), stale({ id: 13, orderId: 300, outsideCycle: true })],
+    });
+    const row = (await svc(repo).effectiveReport(makeReport(), {})).fullInvoice.items[0]!;
+    expect(row.exportOrders.map((o) => o.orderId)).toEqual([100, 101, 300]);
+    expect(row.ordersCount).toBe(3);
   });
 });
 

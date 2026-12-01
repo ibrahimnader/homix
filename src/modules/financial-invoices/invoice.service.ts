@@ -73,6 +73,13 @@ export const receiptMimeFor = (fileName: string): string => {
 export const resolveReceiptFile = (storedPath: string): string =>
   path.resolve(env.UPLOADS_DIR, RECEIPT_FOLDER, path.basename(storedPath));
 
+/**
+ * Invoices whose SAVED effective amounts are the only truth (reviewed / frozen / transferred / consolidated): the live tabs and the
+ * export must show every line of them as stored, never recompute from the live report. Only drafts follow the live report.
+ */
+const savedInvoiceIds = (invoices: Array<{ id: number | string; status: string }>): number[] =>
+  invoices.filter((row) => row.status !== INVOICE_STATUS.DRAFT).map((row) => Number(row.id));
+
 const defaultRemoveStoredFile = async (storedPath: string): Promise<void> => {
   try {
     await fs.promises.unlink(resolveReceiptFile(storedPath));
@@ -363,7 +370,7 @@ export class InvoiceService {
       vendorId,
     });
     const ids = invoices.map((row) => Number(row.id));
-    const [overlayRows, included] = await Promise.all([this.repo.listCycleOverlayLines(ids), this.repo.listIncludedOrderIds(ids)]);
+    const [overlayRows, included] = await Promise.all([this.repo.listCycleOverlayLines(ids, savedInvoiceIds(invoices)), this.repo.listIncludedOrderIds(ids)]);
     const isStaff = !scope.vendorId;
     const includedOrderIds: Record<string, number[]> = {};
     for (const row of included) (includedOrderIds[String(row.invoiceId)] ??= []).push(Number(row.orderId));
@@ -406,7 +413,7 @@ export class InvoiceService {
     });
     const ids = invoices.map((row) => Number(row.id));
     const [overlayRows, included, adjustments] = await Promise.all([
-      this.repo.listCycleOverlayLines(ids),
+      this.repo.listCycleOverlayLines(ids, savedInvoiceIds(invoices)),
       this.repo.listIncludedOrderIds(ids),
       Promise.all(ids.map((id) => this.repo.listAdjustments(id))),
     ]);
@@ -614,7 +621,8 @@ export class InvoiceService {
       const { invoiceId } = await this.ensureDraft(cycle, vendorId, snapshots, actor, transaction);
       const invoice = (await this.repo.findInvoice(invoiceId, transaction, true))!;
       if (invoice.status !== INVOICE_STATUS.DRAFT) return { alreadyReviewed: true, invoice: this.toInvoiceDto(invoice) };
-      return { alreadyReviewed: false, invoice: await this.transitionInTx(invoice.id, "reviewed", {}, actor, transaction) };
+      const fresh = new Map<number, LineSnapshot>(snapshots.map((snapshot) => [snapshot.orderId, snapshot]));
+      return { alreadyReviewed: false, invoice: await this.transitionInTx(invoice.id, "reviewed", {}, actor, transaction, fresh) };
     });
   }
 
@@ -670,6 +678,37 @@ export class InvoiceService {
   }
 
   /**
+   * Re-syncs the system-computed snapshot columns (cost, collection, fines, shipping, vendor/company due) of the invoice's lines
+   * with the given live report rows. Overrides, reasons, line states and adjustments are never touched. Lines whose order is outside
+   * the report window (picked-up deferred / manually added) are looked up on their own. `countedOnly` limits it to state = included.
+   * Returns one entry per line that actually changed. Must run inside the caller's transaction.
+   */
+  private async refreshLinesFromReport(invoice: InvoiceRow, fresh: Map<number, LineSnapshot>, countedOnly: boolean, transaction: Tx) {
+    const lines = await this.repo.listLines(invoice.id, transaction);
+    const changes: Array<{ companyDue: [number, number]; orderId: number; vendorDue: [number, number] }> = [];
+    for (const line of lines) {
+      if (countedOnly && line.state !== LINE_STATE.INCLUDED) continue;
+      const orderId = Number(line.orderId);
+      let snapshot = fresh.get(orderId) ?? null;
+      if (!snapshot && (line.state === LINE_STATE.INCLUDED || line.state === LINE_STATE.FROZEN)) {
+        snapshot = await this.lookupSnapshot(orderId, Number(invoice.vendorId), transaction);
+      }
+      if (!snapshot) continue;
+      const same = toCents(line.collectionTotal) === toCents(snapshot.collectionTotal)
+        && toCents(line.warehouseCost) === toCents(snapshot.warehouseCost)
+        && toCents(line.fines) === toCents(snapshot.fines)
+        && toCents(line.vendorShippingCost) === toCents(snapshot.vendorShippingCost)
+        && toCents(line.vendorDue) === toCents(snapshot.vendorDue)
+        && toCents(line.companyDue) === toCents(snapshot.companyDue)
+        && (snapshot.companyDueKind === null || (line.companyDueKind ?? null) === snapshot.companyDueKind);
+      if (same) continue;
+      await this.repo.refreshLineSnapshot(line.id, snapshot, transaction);
+      changes.push({ companyDue: [num(line.companyDue), snapshot.companyDue], orderId, vendorDue: [num(line.vendorDue), snapshot.vendorDue] });
+    }
+    return changes;
+  }
+
+  /**
    * Draft only: re-runs the live report for the invoice's vendor/cycle and refreshes the system-computed numbers
    * (cost, collection, fines, vendor/company due, vendor shipping) of the EXISTING lines. Manual overrides, their reasons,
    * line states (frozen/deferred/removed) and adjustments are preserved. Never run automatically.
@@ -682,32 +721,11 @@ export class InvoiceService {
       { billingDay: probe.billingDay as 13 | 28, referenceDate: cairoDay(probe.periodEnd), vendorId: Number(probe.vendorId) },
       Number(probe.vendorId),
     );
-    const item = report.fullInvoice.items.find((row) => Number(row.vendorId) === Number(probe.vendorId));
-    const fresh = new Map<number, LineSnapshot>((item?.orders ?? []).map((order) => [Number(order.orderId ?? order.id), snapshotFromReportOrder(order)]));
+    const fresh = this.freshByOrder(report, Number(probe.vendorId));
     return this.repo.transaction(async (transaction) => {
       const invoice = await this.mustFind(id, transaction);
       this.assertDraft(invoice);
-      const lines = await this.repo.listLines(id, transaction);
-      const changes: Array<{ companyDue: [number, number]; orderId: number; vendorDue: [number, number] }> = [];
-      for (const line of lines) {
-        const orderId = Number(line.orderId);
-        let snapshot = fresh.get(orderId) ?? null;
-        // counted lines whose order is outside the cycle window (picked-up deferred / manually added) are looked up on their own
-        if (!snapshot && (line.state === LINE_STATE.INCLUDED || line.state === LINE_STATE.FROZEN)) {
-          snapshot = await this.lookupSnapshot(orderId, Number(invoice.vendorId), transaction);
-        }
-        if (!snapshot) continue;
-        const same = toCents(line.collectionTotal) === toCents(snapshot.collectionTotal)
-          && toCents(line.warehouseCost) === toCents(snapshot.warehouseCost)
-          && toCents(line.fines) === toCents(snapshot.fines)
-          && toCents(line.vendorShippingCost) === toCents(snapshot.vendorShippingCost)
-          && toCents(line.vendorDue) === toCents(snapshot.vendorDue)
-          && toCents(line.companyDue) === toCents(snapshot.companyDue)
-          && (snapshot.companyDueKind === null || (line.companyDueKind ?? null) === snapshot.companyDueKind);
-        if (same) continue;
-        await this.repo.refreshLineSnapshot(line.id, snapshot, transaction);
-        changes.push({ companyDue: [num(line.companyDue), snapshot.companyDue], orderId, vendorDue: [num(line.vendorDue), snapshot.vendorDue] });
-      }
+      const changes = await this.refreshLinesFromReport(invoice, fresh, false, transaction);
       const totals = await this.recomputeTotals(invoice.id, transaction);
       if (changes.length > 0) {
         await this.repo.insertEvent({
@@ -722,10 +740,31 @@ export class InvoiceService {
   /* ---------- status transitions ---------- */
 
   public async transition(id: number, to: InvoiceStatus, options: { transferAmount?: number }, actor: Actor) {
-    return this.repo.transaction((transaction) => this.transitionInTx(id, to, options, actor, transaction));
+    let fresh: Map<number, LineSnapshot> | undefined;
+    if (to === INVOICE_STATUS.REVIEWED) {
+      // draft -> reviewed re-syncs the snapshot with the live report first; the (slow, read-only) report is fetched outside the transaction.
+      // An invoice that has not ended yet is refused cheaply here without computing anything (the transaction re-checks).
+      const probe = await this.repo.findInvoice(id);
+      if (probe && probe.status === INVOICE_STATUS.DRAFT && new Date(probe.periodEnd).getTime() < this.now().getTime()) {
+        const report = await this.getReport(
+          { billingDay: probe.billingDay as 13 | 28, referenceDate: cairoDay(probe.periodEnd), vendorId: Number(probe.vendorId) },
+          Number(probe.vendorId),
+        );
+        fresh = this.freshByOrder(report, Number(probe.vendorId));
+      }
+    }
+    return this.repo.transaction((transaction) => this.transitionInTx(id, to, options, actor, transaction, fresh));
   }
 
-  private async transitionInTx(id: number | string, to: InvoiceStatus, options: { transferAmount?: number }, actor: Actor, transaction: Tx) {
+  private freshByOrder(report: OrderFinancialReportResponse, vendorId: number): Map<number, LineSnapshot> {
+    const item = report.fullInvoice.items.find((row) => Number(row.vendorId) === vendorId);
+    return new Map<number, LineSnapshot>((item?.orders ?? []).map((order) => [Number(order.orderId ?? order.id), snapshotFromReportOrder(order)]));
+  }
+
+  private async transitionInTx(
+    id: number | string, to: InvoiceStatus, options: { transferAmount?: number }, actor: Actor, transaction: Tx,
+    fresh?: Map<number, LineSnapshot>,
+  ) {
     {
       const invoice = await this.mustFind(Number(id), transaction);
       const from = invoice.status;
@@ -740,6 +779,8 @@ export class InvoiceService {
         if (new Date(invoice.periodEnd).getTime() >= this.now().getTime()) {
           throw new ConflictError("الدورة لم تنتهِ بعد — لا يمكن مراجعة الفاتورة");
         }
+        // the reviewed invoice must equal what the user saw live: refresh the stale system snapshot of every counted line first
+        const refreshed = fresh ? await this.refreshLinesFromReport(invoice, fresh, true, transaction) : [];
         const totals = await this.recomputeTotals(invoice.id, transaction);
         if (totals.ordersCount === 0 && totals.adjustmentsTotal === 0) {
           throw new ConflictError("لا يمكن مراجعة فاتورة فارغة (لا طلبات محسوبة ولا تعديلات)");
@@ -749,7 +790,9 @@ export class InvoiceService {
           fields.code = `INV-${moment.tz(at, CAIRO).format("YYYY")}-${String(sequence).padStart(4, "0")}`;
         }
         Object.assign(fields, { frozenAt: null, frozenDurationMs: 0, reviewedAt: at, reviewedBy: actor.id });
-        Object.assign(detail, { netAmount: totals.netAmount, ordersCount: totals.ordersCount });
+        Object.assign(detail, {
+          netAmount: totals.netAmount, ordersCount: totals.ordersCount, refreshedChanges: refreshed.slice(0, 100), refreshedLines: refreshed.length,
+        });
       } else if (from === "reviewed" && to === "draft") {
         if (this.receiptsCountOf(invoice) > 0 || invoice.transferredAt) {
           throw new ConflictError("لا يمكن إرجاع فاتورة عليها إيصال أو بيانات تحويل إلى «معلّقة»");

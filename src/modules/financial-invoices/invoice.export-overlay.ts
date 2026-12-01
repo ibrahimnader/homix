@@ -101,6 +101,12 @@ const fromLine = (line: OverlayLine, isVendor: boolean): ExportOrder => ({
   vendorShippingCost: line.vendorShippingCost, warehouseCost: line.warehouseCost, ...overrideInfo(line, isVendor),
 });
 
+/** the invoice's own effective amounts of a line (override-aware) */
+const savedAmounts = (line: OverlayLine): Pick<ExportOrder, "collectionTotal" | "companyDue" | "fines" | "vendorDue" | "vendorShippingCost" | "warehouseCost"> => ({
+  collectionTotal: line.collectionTotal, companyDue: line.companyDue, fines: line.fines, vendorDue: line.vendorDue,
+  vendorShippingCost: line.vendorShippingCost, warehouseCost: line.warehouseCost,
+});
+
 export const isCountedOrder = (order: Pick<ExportOrder, "state">): boolean => order.state === "live" || order.state === LINE_STATE.INCLUDED;
 
 const recompute = (row: OrderFinancialReportVendorRow, orders: ExportOrder[]): OrderFinancialReportVendorRow => {
@@ -130,6 +136,9 @@ function overlayVendor(tab: TabKey, row: OrderFinancialReportVendorRow, invoices
   const live = row.orders.map(baseOrder);
   if (!invoice) return { ...row, exportOrders: live, invoice: null };
 
+  // reviewed / frozen / transferred / consolidated: the SAVED effective amounts of the invoice are the only truth (never the live report);
+  // only a draft follows the live report (plus its overrides)
+  const saved = invoice.status !== "draft";
   const byOrder = new Map(invoice.lines.map((line) => [line.orderId, line]));
   const included = new Set(invoice.includedOrderIds);
   let changed = false;
@@ -145,21 +154,21 @@ function overlayVendor(tab: TabKey, row: OrderFinancialReportVendorRow, invoices
     }
     if (line && line.state !== LINE_STATE.INCLUDED) {
       changed = true;
-      if (!isVendor) orders.push({ ...liveOrder, ...overrideInfo(line, isVendor), state: line.state });
+      if (!isVendor) orders.push({ ...liveOrder, ...(saved ? savedAmounts(line) : {}), ...overrideInfo(line, isVendor), state: line.state });
       return;
     }
     if (!line) { orders.push(liveOrder); return; }
     changed = true;
     orders.push({
       ...liveOrder,
-      // cost / collection / shipping follow the invoice only when overridden there (same as the screen)
-      collectionTotal: line.collectionOverridden ? line.collectionTotal : liveOrder.collectionTotal,
+      // draft: cost / collection / shipping follow the invoice only when overridden there (same as the screen); saved: always the invoice
+      collectionTotal: saved || line.collectionOverridden ? line.collectionTotal : liveOrder.collectionTotal,
       companyDue: line.companyDue,
       fines: line.fines,
       state: LINE_STATE.INCLUDED,
       vendorDue: line.vendorDue,
-      vendorShippingCost: line.vendorShippingOverridden ? line.vendorShippingCost : liveOrder.vendorShippingCost,
-      warehouseCost: line.warehouseCostOverridden ? line.warehouseCost : liveOrder.warehouseCost,
+      vendorShippingCost: saved || line.vendorShippingOverridden ? line.vendorShippingCost : liveOrder.vendorShippingCost,
+      warehouseCost: saved || line.warehouseCostOverridden ? line.warehouseCost : liveOrder.warehouseCost,
       ...overrideInfo(line, isVendor),
     });
   });

@@ -232,6 +232,26 @@ The vendor's bank data (`users.bankName / bankAccountHolderName / bankAccountNum
 8. Reconciliation is recorded in the audit log only (no table).
 9. PDF = browser print of the invoice document page (no server PDF).
 
+## Reviewed invoice = what the user saw; saved amounts are the only truth (Dec 2026)
+
+Two rules keep the archive, the «الفاتورة الشاملة» live tab, the statement PDF and the Excel export identical for one invoice.
+
+1. **Review refreshes the snapshot first.** When an invoice goes draft → reviewed (`service.transition`, `reviewLive`, `reviewLiveAll`), the system-computed snapshot columns
+   (cost, collection, fines, vendor shipping, vendorDue, companyDue, companyDueKind) of every **counted** (`included`) line are first re-synced from the live report, using the
+   same logic as `refreshDraft` (`refreshLinesFromReport`), inside the review transaction. Manual overrides, their reasons, line states and adjustments are preserved; counted lines
+   outside the report window (other-cycle / manual adds) are looked up on their own. The `invoice.reviewed` audit event carries `refreshedLines` (count) and `refreshedChanges`
+   (first 100 old/new vendorDue/companyDue pairs). Origin: INV-2026-0033 line 35850 was stored 0 / 11,552 (old formula) while the live report said 22,447 / 0.
+2. **Non-draft invoices are never recomputed from the live report.** For reviewed / frozen / transferred / consolidated invoices, `listCycleOverlayLines(ids, savedInvoiceIds)` returns
+   **every** line, and the overlays (frontend `liveOverlay.ts`, backend `invoice.export-overlay.ts`) show the saved effective values (vendorDue, companyDue, fines, cost,
+   collection, shipping, overrides included). Only a **draft** (and vendors without an invoice) shows live numbers (+ overrides). Counted orders that are no longer in the report
+   (manual adds from other cycles) still show.
+
+### Removed lines are not listed
+
+A line with state `removed` is excluded from totals and is **not rendered** in the saved-invoice dialog table (nor in the printed statement / invoiced-orders view, which only
+list counted lines). A muted one-line note under the table says «تم حذف N طلب من الفاتورة (راجع سجل النشاط)» when N > 0; the activity log keeps the removal events. Deferred and
+frozen lines stay visible with their labels. Vendors never saw removed lines. Helper: `Financialreports/invoices/visibleLines.ts`.
+
 ## Excel export reflects invoice overrides
 
 `GET /orders/financialReport/export` is built from the live report with the cycle's invoices laid over it, the backend twin of the frontend `liveOverlay.ts` (`invoice.export-overlay.ts`, fed by `InvoiceService.effectiveReport`). One implementation serves the toolbar «Excel تصدير» button and the per-vendor export buttons of the three tabs (same endpoint, `vendorId` narrows it).

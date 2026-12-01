@@ -134,6 +134,24 @@ describe("toOrderCandidate verdicts", () => {
       invoice: { code: "INV-2026-0001", id: 12, lineState: "included", periodEnd: "2026-11-13T21:59:59.999Z", status: "reviewed" },
     });
   });
+  test("«removed» line on a DRAFT of the previous vendor: needs a release, not «شيل البند»", () => {
+    const blocked = { ...base, invoiceCode: "INV-2026-0063", invoiceId: "63", invoiceStatus: "draft", lineState: "removed", periodEnd: "2026-11-28T21:59:59.999Z" };
+    expect(toOrderCandidate({ ...blocked, currentVendorId: 2, invoiceVendorId: 1 })).toMatchObject({
+      available: false, reason: "removed_needs_release", invoice: { code: "INV-2026-0063", id: 63, lineState: "removed", status: "draft" },
+    });
+    // same vendor, counted line, non-draft invoice or unknown vendors stay a plain already_invoiced
+    expect(toOrderCandidate({ ...blocked, currentVendorId: 1, invoiceVendorId: 1 })).toMatchObject({ reason: "already_invoiced" });
+    expect(toOrderCandidate({ ...blocked, currentVendorId: 2, invoiceVendorId: 1, lineState: "included" })).toMatchObject({ reason: "already_invoiced" });
+    expect(toOrderCandidate({ ...blocked, currentVendorId: 2, invoiceVendorId: 1, invoiceStatus: "reviewed" })).toMatchObject({ reason: "already_invoiced" });
+    expect(toOrderCandidate(blocked)).toMatchObject({ reason: "already_invoiced" });
+  });
+  test("picker query also returns the blocking invoice's vendor and the order's current first-line vendor", async () => {
+    query.mockResolvedValue([]);
+    await new InvoiceRepository().searchOrderCandidates(3, "31");
+    const [sql] = lastCall();
+    expect(sql).toContain('i."vendorId" AS "invoiceVendorId"');
+    expect(sql).toContain('cv."currentVendorId"');
+  });
   test("order not delivered", () => expect(toOrderCandidate({ ...base, billable: false, status: 2 })).toMatchObject({ available: false, reason: "order_not_delivered" }));
   test("Homix shipment not delivered", () => expect(toOrderCandidate({ ...base, billable: false, shipmentStatus: 2 })).toMatchObject({ available: false, reason: "shipment_not_delivered" }));
 });

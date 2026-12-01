@@ -1,6 +1,7 @@
 import { Op } from "sequelize";
 
 import { env } from "../../../src/config/env";
+import { autoReleaseProductOrders } from "../../../src/modules/financial-invoices/invoice.auto-release";
 import { findNonDraftInvoiceLocksForProduct } from "../../../src/modules/financial-invoices/invoice.order-lock";
 import { logger } from "../../../src/shared/logger";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../../src/shared/errors";
@@ -485,6 +486,11 @@ class ProductsService {
               variants: product.variants,
               vendorId: nextVendorId,
             });
+            if (currentVendorId && Number(currentVendorId) !== Number(nextVendorId)) {
+              /* The product moved to another vendor: free the orders billed through it (first line) from the previous vendor's DRAFT invoices.
+                 Best-effort (autoReleaseProductOrders never throws): the vendor change itself must not depend on it. */
+              await autoReleaseProductOrders(Number(existingProduct.id), null);
+            }
             return existingProduct;
           }
 

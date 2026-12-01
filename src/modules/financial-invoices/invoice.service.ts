@@ -15,7 +15,7 @@ import { isBillableOrder, notBillableReason } from "./invoice.eligibility";
 import { canTransition, computeTotals, dueParty, daysCounter, effectiveLineCents, isOverdue, lineNetCents, snapshotFromReportOrder } from "./invoice.logic";
 import { overlayReport, type ExportReport, type OverlayInvoice, type OverlayLine } from "./invoice.export-overlay";
 import { fromCents, toCents } from "./invoice.money";
-import type { InvoiceListFilters, InvoiceRepository, Tx, VendorBankRow } from "./invoice.repo";
+import type { InvoiceListFilters, InvoiceRepository, MovedLine, Tx, VendorBankRow } from "./invoice.repo";
 import type { Actor, AdjustmentRow, InvoiceRow, LineRow, LineSnapshot, ReceiptRow } from "./invoice.types";
 
 const CAIRO = "Africa/Cairo";
@@ -948,6 +948,95 @@ export class InvoiceService {
       if (!line) throw new NotFoundError("الطلب غير موجود في الفاتورة");
       return this.applyLineAction(invoice, line, action, reason, actor, transaction);
     });
+  }
+
+  /* ---------- release: an order that moved to another vendor leaves the previous vendor's DRAFT ---------- */
+
+  /**
+   * Physically releases `lines` (all on the locked draft `invoice`): delete the rows (frees financial_invoice_lines_order_active_uq),
+   * recompute totals/ordersCount and write one `line.released` event per line, all in the caller's transaction.
+   */
+  private async releaseLinesInTx(invoice: InvoiceRow, lines: MovedLine[], actorId: number | null, transaction: Tx) {
+    const released: Array<{ lineId: number; orderId: number }> = [];
+    for (const line of lines) {
+      if (!(await this.repo.deleteLine(line.lineId, transaction))) continue;
+      released.push({ lineId: Number(line.lineId), orderId: Number(line.orderId) });
+      await this.repo.insertEvent({
+        action: "line.released", actorId,
+        detail: {
+          fromVendorId: Number(invoice.vendorId), lineId: Number(line.lineId), operationNumber: line.operationNumber ?? null, orderId: Number(line.orderId),
+          orderNumber: line.orderNumber ?? null, previousState: line.state, toVendorId: Number(line.currentVendorId), vendorDue: num(line.vendorDue ?? 0),
+        },
+        invoiceId: invoice.id, vendorId: invoice.vendorId,
+      }, transaction);
+    }
+    const totals = released.length > 0 ? await this.recomputeTotals(invoice.id, transaction) : null;
+    return { netAmount: totals?.netAmount ?? num(invoice.netAmount), released };
+  }
+
+  /** «ترحيل للصانع الحالي»: releases ONE line of a draft whose order now belongs to another vendor (counted or «removed»). */
+  public async releaseLine(id: number, lineId: number, actor: Actor) {
+    return this.repo.transaction(async (transaction) => {
+      const invoice = await this.mustFind(id, transaction);
+      this.assertDraft(invoice);
+      const line = await this.repo.findLine(invoice.id, lineId, transaction);
+      if (!line) throw new NotFoundError("الطلب غير موجود في الفاتورة");
+      if (line.state === LINE_STATE.DEFERRED) throw new ConflictError("الطلب مؤجّل ولا يحجز شيئًا — لا يحتاج ترحيل");
+      const current = await this.repo.findCurrentVendor(line.orderId, transaction);
+      if (!current) throw new NotFoundError("الطلب غير موجود أو محذوف");
+      if (current.vendorId === Number(invoice.vendorId)) {
+        throw new ConflictError("الطلب لسه تابع لنفس صانع الفاتورة — لا يوجد ما يُرحَّل (استخدم «شيل البند» لحذفه)");
+      }
+      const result = await this.releaseLinesInTx(invoice, [{
+        currentVendorId: current.vendorId, currentVendorName: current.vendorName, invoiceCode: invoice.code ?? null, invoiceId: Number(invoice.id),
+        invoiceStatus: invoice.status, invoiceVendorId: Number(invoice.vendorId), lineId: Number(line.id), operationNumber: line.operationNumber ?? null,
+        orderId: Number(line.orderId), orderNumber: line.orderNumber ?? null, state: line.state, vendorDue: line.vendorDue,
+      }], actor.id, transaction);
+      return { netAmount: result.netAmount, orderId: Number(line.orderId), toVendorId: current.vendorId, toVendorName: current.vendorName };
+    });
+  }
+
+  /** Bulk helper: releases every moved line of ONE draft invoice. */
+  public async releaseMovedLines(id: number, actor: Actor) {
+    return this.repo.transaction(async (transaction) => {
+      const invoice = await this.mustFind(id, transaction);
+      this.assertDraft(invoice);
+      const moved = await this.repo.listMovedLines({ invoiceId: invoice.id }, transaction);
+      const result = await this.releaseLinesInTx(invoice, moved, actor.id, transaction);
+      return { netAmount: result.netAmount, orderIds: result.released.map((row) => row.orderId), released: result.released.length };
+    });
+  }
+
+  /**
+   * Auto-release right after an order's vendor changed: every moved line of these orders on a DRAFT invoice is released, one transaction per invoice
+   * (invoice row lock). Reviewed/frozen/transferred invoices are never touched (the vendor change is refused up front for those).
+   */
+  public async releaseOrdersToCurrentVendor(orderIds: number[], actorId: number | null): Promise<Array<{ invoiceId: number; orderIds: number[] }>> {
+    const ids = [...new Set(orderIds.map(Number).filter((value) => Number.isInteger(value) && value > 0))];
+    if (ids.length === 0) return [];
+    return this.releaseMoved({ orderIds: ids }, actorId);
+  }
+
+  /** Shopify product sync re-pointed `productId` to another vendor: release the lines of every order whose FIRST line uses that product. */
+  public async releaseProductOrdersToCurrentVendor(productId: number, actorId: number | null): Promise<Array<{ invoiceId: number; orderIds: number[] }>> {
+    return this.releaseMoved({ productId }, actorId);
+  }
+
+  private async releaseMoved(filter: { orderIds?: number[]; productId?: number }, actorId: number | null): Promise<Array<{ invoiceId: number; orderIds: number[] }>> {
+    const probe = await this.repo.listMovedLines(filter);
+    const invoiceIds = [...new Set(probe.map((line) => Number(line.invoiceId)))];
+    const done: Array<{ invoiceId: number; orderIds: number[] }> = [];
+    for (const invoiceId of invoiceIds) {
+      await this.repo.transaction(async (transaction) => {
+        const invoice = await this.mustFind(invoiceId, transaction);
+        if (invoice.status !== INVOICE_STATUS.DRAFT) return;
+        // re-read under the lock: another request may have released or restored lines meanwhile
+        const moved = await this.repo.listMovedLines({ ...filter, invoiceId: invoice.id }, transaction);
+        const result = await this.releaseLinesInTx(invoice, moved, actorId, transaction);
+        if (result.released.length > 0) done.push({ invoiceId, orderIds: result.released.map((row) => row.orderId) });
+      });
+    }
+    return done;
   }
 
   /* ---------- live-row actions (create the draft first, act in the same transaction) ---------- */

@@ -692,6 +692,42 @@ invoiceRouter.post("/:id/lines/:lineId/action", ...settle, validateRequest({ par
 
 /**
  * @swagger
+ * /financial-invoices/{id}/lines/{lineId}/release:
+ *   post:
+ *     security: [{ bearerAuth: [] }]
+ *     tags: [FinancialInvoices]
+ *     summary: "«ترحيل للصانع الحالي»: release a line whose order now belongs to another vendor (draft only)"
+ *     description: "Staff only (finance_settle); vendors get 403. One transaction: the line row is DELETED (frees the order for the new vendor's invoice), the invoice totals/ordersCount are recomputed under the invoice lock and a `line.released` event {orderId, operationNumber, fromVendorId, toVendorId, previousState, vendorDue} is written. Works for counted (included/frozen) and `removed` lines. 409 when the invoice is not draft or the order still belongs to the invoice's vendor (use «شيل البند» then); 404 when the line or the order is not found."
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: integer } }
+ *       - { in: path, name: lineId, required: true, schema: { type: integer } }
+ *     responses:
+ *       200: { description: "{ netAmount, orderId, toVendorId, toVendorName }" }
+ *       403: { description: Vendor users or missing finance_settle }
+ *       404: { description: Line or order not found }
+ *       409: { description: Invoice not draft, or the order did not change vendor }
+ * /financial-invoices/{id}/release-moved-lines:
+ *   post:
+ *     security: [{ bearerAuth: [] }]
+ *     tags: [FinancialInvoices]
+ *     summary: "Release EVERY moved line of one draft invoice (orders that now belong to another vendor)"
+ *     description: "Staff only (finance_settle); vendors get 403. Same rules as the single release; idempotent (nothing moved -> released 0). 409 when the invoice is not draft."
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: integer } }
+ *     responses:
+ *       200: { description: "{ released, orderIds, netAmount }" }
+ *       403: { description: Vendor users or missing finance_settle }
+ *       409: { description: Invoice not draft }
+ */
+invoiceRouter.post("/:id/lines/:lineId/release", ...settle, validateRequest({ params: invoiceLineParams }), asyncHandler(async (request, response) => {
+  response.json({ status: true, data: await invoiceService.releaseLine(Number(request.params.id), Number(request.params.lineId), actorOf(request)) });
+}));
+invoiceRouter.post("/:id/release-moved-lines", ...settle, validateRequest({ params: invoiceIdParams }), asyncHandler(async (request, response) => {
+  response.json({ status: true, data: await invoiceService.releaseMovedLines(Number(request.params.id), actorOf(request)) });
+}));
+
+/**
+ * @swagger
  * /financial-invoices/{id}/receipts:
  *   get:
  *     security: [{ bearerAuth: [] }]

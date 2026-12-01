@@ -1,5 +1,6 @@
 import { applyGroupedShipmentTypeSync, withLinkedOrderIds } from "./grouped-shipment-sync";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, UnauthorizedError } from "../../shared/errors";
+import { logger } from "../../shared/logger";
 import type { Result } from "../../shared/result";
 import { success } from "../../shared/result";
 import { DELIVERY_BY, USER_TYPES } from "../../../config/constants";
@@ -85,6 +86,9 @@ export class OrderService {
     private readonly legacyGateway: LegacyOrderGateway = orderLegacyGateway,
     /** Lays the cycle's invoices over the live report for the Excel export (InvoiceService.effectiveReport). */
     private readonly invoiceOverlay?: FinancialReportOverlay,
+    /** Releases the order's line from the previous vendor's DRAFT invoice after a vendor change (best-effort, never throws). Lazy default keeps this file DB-free at import time. */
+    private readonly releaseAfterVendorChange: (orderIds: number[], actorId: number | null) => Promise<unknown> = async (orderIds, actorId) =>
+      (await import("../financial-invoices/invoice.auto-release")).autoReleaseOrders(orderIds, actorId),
   ) {}
 
   /**
@@ -193,6 +197,14 @@ export class OrderService {
       : [];
     const response = ensureLegacySuccess(await this.legacyGateway.updateOrder(orderId, normalizedPayload, user));
     await this.auditConfirmedRegressions(confirmedRegressions, user);
+    if (existingOrder && Number.isInteger(requestedVendorId) && requestedVendorId > 0 && !isVendorUser(user)) {
+      /* The vendor change is already written: free the order from the previous vendor's DRAFT invoice. Best-effort, a failure must not undo it. */
+      try {
+        await this.releaseAfterVendorChange([orderId], Number(user.id));
+      } catch (error) {
+        logger.error({ err: error, orderId }, "vendor change: release from the previous vendor's draft invoice failed");
+      }
+    }
     const linkedOrderIds = await this.syncGroupedSiblings([existingOrder], [orderId], normalizedPayload as Record<string, unknown>, user);
     await this.refreshAggregateForDates([existingOrder ? this.getOrderDate(existingOrder) : null, normalizedPayload.orderDate, this.getOrderDate(response.data)]);
     return success(withLinkedOrderIds(response.data ?? {}, linkedOrderIds));

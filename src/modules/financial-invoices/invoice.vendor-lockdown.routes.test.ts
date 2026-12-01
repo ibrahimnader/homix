@@ -36,7 +36,7 @@ const financeNoSettle = appFor({ id: 7, permissions: { finance_view: true }, use
 test("enumeration found the routes this test is about", () => {
   expect(routes.length).toBeGreaterThan(20);
   const keys = routes.map((r) => r.key);
-  expect(keys).toEqual(expect.arrayContaining(["post /review-live", "post /review-live-all", "patch /:id/lines/:lineId", "post /:id/lines/:lineId/action"]));
+  expect(keys).toEqual(expect.arrayContaining(["post /review-live", "post /review-live-all", "patch /:id/lines/:lineId", "post /:id/lines/:lineId/action", "post /:id/lines/:lineId/release", "post /:id/release-moved-lines"]));
 });
 
 describe.each(routes.filter((r) => !VENDOR_READS.has(r.key)))("$method $path", ({ method, path }) => {

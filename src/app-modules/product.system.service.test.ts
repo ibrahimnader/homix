@@ -246,22 +246,30 @@ describe("getProductsMappedByShopifyIds with local keys", () => {
 
 describe("Shopify sync vs financial invoices: product vendor change", () => {
   const LOCK_MODULE = "../../../src/modules/financial-invoices/invoice.order-lock";
-  const sync = async (locks: unknown[]) => {
+  const RELEASE_MODULE = "../../../src/modules/financial-invoices/invoice.auto-release";
+  const sync = async (locks: unknown[], vendor = "آخر") => {
     const findLocks = jest.fn().mockResolvedValue(locks);
+    const release = jest.fn().mockResolvedValue([]);
     const update = jest.fn().mockResolvedValue({});
     const { service } = buildService([{ ...shopifyProduct(), id: 55, isSystemCreated: false, update }],
-      { [LOCK_MODULE]: { findNonDraftInvoiceLocksForProduct: findLocks } });
-    await service.saveProductToDB([{ ...shopifyProduct(), id: 7001, product_type: "", variants: [], vendor: "آخر" }] as never, { "آخر": { id: 9 } } as never, {} as never);
-    return { findLocks, written: update.mock.calls[0]![0] as FakeProduct };
+      { [LOCK_MODULE]: { findNonDraftInvoiceLocksForProduct: findLocks }, [RELEASE_MODULE]: { autoReleaseProductOrders: release } });
+    await service.saveProductToDB([{ ...shopifyProduct(), id: 7001, product_type: "", variants: [], vendor }] as never, { "آخر": { id: 9 }, "ركنة": { id: 4 } } as never, {} as never);
+    return { findLocks, release, written: update.mock.calls[0]![0] as FakeProduct };
   };
 
-  it("keeps the current vendor when the product's orders sit on a reviewed/frozen/transferred invoice", async () => {
-    const { findLocks, written } = await sync([{ invoiceCode: "INV-0063", invoiceId: 63, invoiceVendorId: 4, orderId: 7, status: "reviewed" }]);
+  it("keeps the current vendor when the product's orders sit on a reviewed/frozen/transferred invoice (and releases nothing)", async () => {
+    const { findLocks, release, written } = await sync([{ invoiceCode: "INV-0063", invoiceId: 63, invoiceVendorId: 4, orderId: 7, status: "reviewed" }]);
     expect(findLocks).toHaveBeenCalledWith(55, 9);
     expect(written.vendorId).toBe(4);
+    expect(release).not.toHaveBeenCalled();
   });
-  it("applies the new vendor when nothing is locked (no invoice / draft)", async () => {
-    const { written } = await sync([]);
+  it("applies the new vendor when nothing is locked (no invoice / draft) and releases the product's orders from the old vendor's drafts", async () => {
+    const { release, written } = await sync([]);
     expect(written.vendorId).toBe(9);
+    expect(release).toHaveBeenCalledWith(55, null);
+  });
+  it("does not release anything when the vendor did not change", async () => {
+    const { release } = await sync([], "ركنة");
+    expect(release).not.toHaveBeenCalled();
   });
 });

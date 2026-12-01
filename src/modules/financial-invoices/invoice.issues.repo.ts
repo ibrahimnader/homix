@@ -100,7 +100,13 @@ export class InvoiceIssuesRepository {
     }
 
     const orders = new Map<number, LiveOrder>();
-    for (const part of chunks(orderIds)) {
+    /* «removed» lines of DRAFT invoices still lock their order, so their orders need the live vendor too (vendor_changed). */
+    const draftIds = new Set(invoices.filter((invoice) => invoice.status === "draft").map((invoice) => Number(invoice.id)));
+    const liveOrderIds = [...new Set([
+      ...orderIds,
+      ...lines.filter((line) => line.state === "removed" && draftIds.has(Number(line.invoiceId))).map((line) => Number(line.orderId)),
+    ])];
+    for (const part of chunks(liveOrderIds)) {
       /* One lateral first-line lookup per order, only for the orders on the scoped invoices. Same rule as the pending-shipments
          query and getFinancialReport (first live order line by id -> its product's vendor). */
       const rows = await sequelize.query<LiveOrder & { id: number }>(

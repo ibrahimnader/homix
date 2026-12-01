@@ -61,6 +61,8 @@ export type InvoiceIssue = {
   typeLabel: string;
   vendorId: number;
   vendorName: string;
+  /** vendor_changed on a DRAFT: the vendor the order belongs to now (the target of «ترحيل للصانع الحالي») */
+  movedTo?: { vendorId: number; vendorName: string };
 };
 
 export type DetectInput = {
@@ -97,7 +99,7 @@ export const detectInvoiceIssues = (input: DetectInput): InvoiceIssue[] => {
     vendorId: Number(invoice.vendorId),
     vendorName: invoice.vendorName ?? "",
   });
-  const push = (type: IssueType, key: string, base: { details: string; line: IssueLine | null; occurrences: IssueOccurrence[]; vendor: IssueInvoice }) => {
+  const push = (type: IssueType, key: string, base: { details: string; line: IssueLine | null; movedTo?: InvoiceIssue["movedTo"]; occurrences: IssueOccurrence[]; vendor: IssueInvoice }) => {
     const { line, vendor } = base;
     issues.push({
       details: base.details,
@@ -111,6 +113,7 @@ export const detectInvoiceIssues = (input: DetectInput): InvoiceIssue[] => {
       typeLabel: ISSUE_TYPE_LABELS[type],
       vendorId: Number(vendor.vendorId),
       vendorName: vendor.vendorName ?? "",
+      ...(base.movedTo ? { movedTo: base.movedTo } : {}),
     });
   };
 
@@ -208,22 +211,27 @@ export const detectInvoiceIssues = (input: DetectInput): InvoiceIssue[] => {
     if (reason) push("order_changed", `${line.id}`, { details: reason, line, occurrences: here, vendor: invoice });
   }
 
-  /* ---- vendor changed (9): a counted line whose order now belongs to another vendor than the invoice's ---- */
+  /* ---- vendor changed (9): a counted line (or a «removed» line of a DRAFT: it still locks the order) whose order now belongs to another vendor ---- */
   for (const line of input.lines) {
-    if (!isCounted(line)) continue;
     const invoice = invoiceById.get(Number(line.invoiceId));
     if (!invoice || !input.scopeInvoiceIds.has(Number(invoice.id))) continue;
+    const removedOnDraft = line.state === LINE_STATE.REMOVED && invoice.status === "draft";
+    if (!isCounted(line) && !removedOnDraft) continue;
     const live = input.orders.get(Number(line.orderId));
     const currentVendorId = Number(live?.currentVendorId);
     if (!live || live.deletedAt || !Number.isFinite(currentVendorId) || currentVendorId <= 0 || currentVendorId === Number(invoice.vendorId)) continue;
     const oldName = invoice.vendorName || `#${invoice.vendorId}`;
     const newName = live.currentVendorName || `#${currentVendorId}`;
-    const hint = invoice.status === "draft" ? "احذف السطر من المسودة"
+    const isDraft = invoice.status === "draft";
+    const hint = isDraft ? `رحّل الطلب لصانع ${newName} (ترحيل للصانع الحالي)`
       : invoice.status === "transferred" ? `الفاتورة اتحوّلت: سوّيها بتعديل يدوي في الدورة الجاية (اخصم من ${oldName} وأضف لـ ${newName})`
-        : "رجّع الفاتورة لمعلّقة ثم احذف السطر";
+        : "رجّع الفاتورة لمعلّقة ثم رحّل الطلب";
+    const where = `${invoice.code ?? `#${invoice.id}`} — ${INVOICE_STATUS_LABELS[invoice.status] ?? invoice.status}`;
     push("vendor_changed", `${line.id}`, {
-      details: `الطلب على فاتورة ${oldName} (${invoice.code ?? `#${invoice.id}`} — ${INVOICE_STATUS_LABELS[invoice.status] ?? invoice.status}) وبقى تابع لصانع ${newName} — ${hint}`,
-      line, occurrences: [occurrenceOf(line, invoice)], vendor: invoice,
+      details: removedOnDraft
+        ? `الطلب اتشال من فاتورة ${oldName} (${where}) لكنه لسه بيحجز الطلب وبقى تابع لصانع ${newName} — ${hint}`
+        : `الطلب على فاتورة ${oldName} (${where}) وبقى تابع لصانع ${newName} — ${hint}`,
+      line, movedTo: isDraft ? { vendorId: currentVendorId, vendorName: newName } : undefined, occurrences: [occurrenceOf(line, invoice)], vendor: invoice,
     });
   }
 

@@ -11,6 +11,14 @@ type OrderCandidateRow = {
   billable: boolean; code: string | null; deliveryBy: number | null; id: number; invoiceCode: string | null; invoiceId: number | string | null;
   invoiceStatus: string | null; lineState: string | null; orderNumber: string | null; periodEnd: Date | string | null;
   shipmentStatus: number | null; status: number;
+  /** vendor of the blocking line's invoice and of the order's CURRENT first live line (to spot a «removed» line left on the previous vendor's draft) */
+  currentVendorId?: number | string | null; invoiceVendorId?: number | string | null;
+};
+
+/** A line the order's former vendor still holds although the order now belongs to someone else (see invoice.release). */
+export type MovedLine = {
+  currentVendorId: number; currentVendorName: string | null; invoiceCode: string | null; invoiceId: number; invoiceStatus: string; invoiceVendorId: number;
+  lineId: number; orderId: number; orderNumber: string | null; operationNumber: string | null; state: string; vendorDue: number | string | null;
 };
 
 export type OrderCandidate = {
@@ -20,7 +28,7 @@ export type OrderCandidate = {
   /** the active invoice line that blocks the order (reason = already_invoiced) */
   invoice?: { code: string | null; id: number; lineState: string; periodEnd: Date | string | null; status: string };
   orderNumber: string | null;
-  reason?: "already_invoiced" | NotBillableReason;
+  reason?: "already_invoiced" | "removed_needs_release" | NotBillableReason;
   status: number;
 };
 
@@ -28,8 +36,11 @@ export type OrderCandidate = {
 export const toOrderCandidate = (row: OrderCandidateRow): OrderCandidate => {
   const base = { code: row.code, id: Number(row.id), orderNumber: row.orderNumber, status: Number(row.status) };
   if (row.invoiceId !== null && row.invoiceId !== undefined) {
+    /* «removed» lock on a DRAFT of the previous vendor: the order moved to another vendor, so only a release (not «شيل البند») frees it. */
+    const moved = row.lineState === "removed" && row.invoiceStatus === "draft"
+      && row.invoiceVendorId != null && row.currentVendorId != null && Number(row.invoiceVendorId) !== Number(row.currentVendorId);
     return {
-      ...base, available: false, reason: "already_invoiced",
+      ...base, available: false, reason: moved ? "removed_needs_release" : "already_invoiced",
       invoice: { code: row.invoiceCode, id: Number(row.invoiceId), lineState: String(row.lineState), periodEnd: row.periodEnd, status: String(row.invoiceStatus) },
     };
   }
@@ -69,7 +80,8 @@ export type VendorBankRow = {
 
 export type InvoiceEventInput = {
   action: string;
-  actorId: number;
+  /** null for system actions (a vendor change coming from a product sync has no user) */
+  actorId: number | null;
   detail?: Record<string, unknown>;
   fromStatus?: string | null;
   invoiceId?: number | string | null;
@@ -230,6 +242,60 @@ export class InvoiceRepository {
          "vendorShippingCostOverride" = :vendorShippingCostOverride WHERE id = :lineId`,
       { replacements: { ...values, lineId }, transaction, type: QueryTypes.UPDATE },
     );
+  }
+
+  /**
+   * Physically deletes a line (release). Nothing references financial_invoice_lines by foreign key (events keep the line id inside
+   * their JSON detail only), so the delete only frees the partial unique index; deleting twice is a harmless no-op (returns false).
+   */
+  public async deleteLine(lineId: number | string, transaction: Tx): Promise<boolean> {
+    const rows = await sequelize.query<{ id: number }>(
+      'DELETE FROM financial_invoice_lines WHERE id = :lineId RETURNING id',
+      { replacements: { lineId }, transaction, type: QueryTypes.SELECT },
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * Lines of DRAFT invoices in a releasable state whose order's CURRENT first-live-line vendor differs from the
+   * invoice's vendor. Same first-line rule as getFinancialReport. Filter by invoice and/or orders; orders deleted or without lines are ignored.
+   */
+  public listMovedLines(filter: { invoiceId?: number | string; lineId?: number | string; orderIds?: number[]; productId?: number | string }, transaction?: Tx): Promise<MovedLine[]> {
+    const where: string[] = [`i.status = 'draft'`, `l.state IN ('included', 'frozen', 'removed')`];
+    if (filter.invoiceId !== undefined) where.push('l."invoiceId" = :invoiceId');
+    if (filter.lineId !== undefined) where.push('l.id = :lineId');
+    if (filter.orderIds) where.push('l."orderId" IN (:orderIds)');
+    if (filter.productId !== undefined) where.push('fl."productId" = :productId');
+    if (filter.orderIds && filter.orderIds.length === 0) return Promise.resolve([]);
+    return sequelize.query<MovedLine>(
+      `SELECT l.id AS "lineId", l."orderId", l."orderNumber", l."operationNumber", l.state, l."vendorDue",
+              i.id AS "invoiceId", i.code AS "invoiceCode", i.status AS "invoiceStatus", i."vendorId" AS "invoiceVendorId",
+              fl."vendorId" AS "currentVendorId", v.name AS "currentVendorName"
+       FROM financial_invoice_lines l
+       JOIN financial_invoices i ON i.id = l."invoiceId"
+       JOIN orders o ON o.id = l."orderId" AND o."deletedAt" IS NULL
+       JOIN LATERAL (
+         SELECT p."vendorId", p.id AS "productId" FROM "orderLines" ol JOIN products p ON p.id = ol."productId"
+         WHERE ol."orderId" = o.id AND ol."deletedAt" IS NULL ORDER BY ol.id LIMIT 1
+       ) fl ON TRUE
+       LEFT JOIN vendors v ON v.id = fl."vendorId"
+       WHERE ${where.join(' AND ')} AND fl."vendorId" IS NOT NULL AND fl."vendorId" <> i."vendorId"
+       ORDER BY l.id`,
+      { replacements: { ...filter }, transaction, type: QueryTypes.SELECT },
+    );
+  }
+
+  /** Current first-line vendor of one order (null when the order has no live line / does not exist). */
+  public async findCurrentVendor(orderId: number | string, transaction?: Tx): Promise<{ vendorId: number; vendorName: string | null } | null> {
+    const rows = await sequelize.query<{ vendorId: number | string; vendorName: string | null }>(
+      `SELECT p."vendorId" AS "vendorId", v.name AS "vendorName"
+       FROM orders o JOIN "orderLines" ol ON ol."orderId" = o.id AND ol."deletedAt" IS NULL
+       JOIN products p ON p.id = ol."productId" LEFT JOIN vendors v ON v.id = p."vendorId"
+       WHERE o.id = :orderId AND o."deletedAt" IS NULL ORDER BY ol.id LIMIT 1`,
+      { replacements: { orderId }, transaction, type: QueryTypes.SELECT },
+    );
+    const row = rows[0];
+    return row && row.vendorId != null ? { vendorId: Number(row.vendorId), vendorName: row.vendorName ?? null } : null;
   }
 
   public async setLineState(lineId: number | string, state: LineState, reason: string | null, actorId: number, transaction: Tx): Promise<void> {
@@ -556,14 +622,18 @@ export class InvoiceRepository {
     const rows = await sequelize.query<OrderCandidateRow>(
       `SELECT o.id, o.code, o."orderNumber", o.status, o."deliveryBy", o."shipmentStatus",
               ${billableOrderSql("o")} AS billable,
-              b."invoiceId", b."invoiceCode", b."invoiceStatus", b."periodEnd", b."lineState"
+              b."invoiceId", b."invoiceCode", b."invoiceStatus", b."periodEnd", b."lineState", b."invoiceVendorId", cv."currentVendorId"
        FROM orders o
        LEFT JOIN LATERAL (
-         SELECT i.id AS "invoiceId", i.code AS "invoiceCode", i.status AS "invoiceStatus", i."periodEnd", l.state AS "lineState"
+         SELECT i.id AS "invoiceId", i.code AS "invoiceCode", i.status AS "invoiceStatus", i."periodEnd", l.state AS "lineState", i."vendorId" AS "invoiceVendorId"
          FROM financial_invoice_lines l JOIN financial_invoices i ON i.id = l."invoiceId"
          WHERE l."orderId" = o.id AND l.state IN (:states)
          ORDER BY l.id DESC LIMIT 1
        ) b ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT p2."vendorId" AS "currentVendorId" FROM "orderLines" ol2 JOIN products p2 ON p2.id = ol2."productId"
+         WHERE ol2."orderId" = o.id AND ol2."deletedAt" IS NULL ORDER BY ol2.id LIMIT 1
+       ) cv ON TRUE
        WHERE o."deletedAt" IS NULL
          AND EXISTS (
            SELECT 1 FROM "orderLines" ol JOIN products p ON p.id = ol."productId"

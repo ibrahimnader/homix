@@ -147,14 +147,26 @@ describe("check 9: order now belongs to another vendor (vendor_changed)", () => 
     expect(issue!.details).toContain("معلّقة");
   });
   test("fix hint depends on the status", () => {
-    expect(withVendor("draft", 2)[0]!.details).toContain("احذف السطر من المسودة");
-    for (const status of ["reviewed", "frozen"] as const) expect(withVendor(status, 2)[0]!.details).toContain("رجّع الفاتورة لمعلّقة ثم احذف السطر");
+    expect(withVendor("draft", 2)[0]!.details).toContain("رحّل الطلب لصانع baitut");
+    for (const status of ["reviewed", "frozen"] as const) expect(withVendor(status, 2)[0]!.details).toContain("رجّع الفاتورة لمعلّقة ثم رحّل الطلب");
     const transferred = withVendor("transferred", 2)[0]!.details;
     expect(transferred).toContain("الفاتورة اتحوّلت: سوّيها بتعديل يدوي في الدورة الجاية (اخصم من Couch وأضف لـ baitut)");
   });
-  test("counts frozen lines, ignores deferred/removed lines and out-of-scope invoices", () => {
+  test("a draft issue carries the target vendor for the release button; non-draft does not", () => {
+    expect(withVendor("draft", 2)[0]!.movedTo).toEqual({ vendorId: 2, vendorName: "baitut" });
+    expect(withVendor("reviewed", 2)[0]!.movedTo).toBeUndefined();
+  });
+  test("a «removed» line on a DRAFT still locks the order: flagged as an error with the release fix", () => {
+    const [issue] = withVendor("draft", 2, { state: "removed" });
+    expect(issue).toMatchObject({ severity: "error", type: "vendor_changed", movedTo: { vendorId: 2, vendorName: "baitut" } });
+    expect(issue!.details).toContain("اتشال");
+    expect(issue!.details).toContain("رحّل الطلب لصانع baitut");
+    expect(withVendor("draft", 1, { state: "removed" })).toEqual([]);
+  });
+  test("counts frozen lines, ignores deferred lines, removed lines of non-draft invoices and out-of-scope invoices", () => {
     expect(types(withVendor("reviewed", 2, { state: "frozen" }))).toEqual(["vendor_changed"]);
     expect(withVendor("reviewed", 2, { state: "deferred" })).toEqual([]);
+    expect(withVendor("draft", 2, { state: "deferred" })).toEqual([]);
     expect(withVendor("reviewed", 2, { state: "removed" })).toEqual([]);
     const live = new Map([[10, { ...liveOk, currentVendorId: 2, currentVendorName: "baitut" }]]);
     expect(run([inv(1, 1, "2026-10-28")], [ln(1, 10, "OP1")], live, [])).toEqual([]);

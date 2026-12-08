@@ -317,7 +317,7 @@ class OrderService {
         : null;
 
       /* Every split of the same parent order shares one routing decision —
-         «أكتر من ايتم» and «نفس البائع» are properties of the order the customer
+         «نفس البائع» is a property of the order the customer
          placed, not of the one-unit rows we store. Tag each split with its
          parent so the vendor set can be gathered once the products are loaded. */
       const deliveryGroupKey = `${order.id ?? order.number ?? deliveryGroupSequence}#${deliveryGroupSequence}`;
@@ -330,7 +330,6 @@ class OrderService {
           split.__discountShare = discountShares[index];
         }
         split.__deliveryGroupKey = deliveryGroupKey;
-        split.__deliveryUnitCount = splits.length;
       });
 
       orders.push(...splits);
@@ -511,7 +510,6 @@ class OrderService {
             : resolveDeliveryBy({
                 addressText: buildAddressText(order.customer),
                 governorate,
-                unitCount: order.__deliveryUnitCount ?? 1,
                 vendorIds: [
                   ...(vendorIdsByDeliveryGroup.get(order.__deliveryGroupKey) ?? new Set([product.vendorId])),
                 ],

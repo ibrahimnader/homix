@@ -33,10 +33,16 @@ describe("resolveOrderGovernorate", () => {
 });
 
 describe("resolveDeliveryBy", () => {
-  it("is Homix when the order has more than one item", () => {
+  it("is vendor delivery when the order has several items from the same vendor inside Cairo or Giza", () => {
     expect(resolveDeliveryBy({
       governorate: "1",
-      unitCount: 2,
+      vendorIds: [4, 4],
+    })).toBe(DELIVERY_BY.VENDOR);
+  });
+
+  it("is Homix for several items from the same vendor outside Cairo and Giza", () => {
+    expect(resolveDeliveryBy({
+      governorate: "7",
       vendorIds: [4, 4],
     })).toBe(DELIVERY_BY.HOMIX);
   });
@@ -44,7 +50,6 @@ describe("resolveDeliveryBy", () => {
   it("is Homix when delivery is outside Cairo and Giza", () => {
     expect(resolveDeliveryBy({
       governorate: "7",
-      unitCount: 1,
       vendorIds: [4],
     })).toBe(DELIVERY_BY.HOMIX);
   });
@@ -52,7 +57,6 @@ describe("resolveDeliveryBy", () => {
   it("is Homix when the items come from more than one vendor", () => {
     expect(resolveDeliveryBy({
       governorate: "2",
-      unitCount: 1,
       vendorIds: [4, 9],
     })).toBe(DELIVERY_BY.HOMIX);
   });
@@ -60,13 +64,11 @@ describe("resolveDeliveryBy", () => {
   it("is vendor delivery for a single-vendor order inside Cairo or Giza", () => {
     expect(resolveDeliveryBy({
       governorate: "1",
-      unitCount: 1,
       vendorIds: [4],
     })).toBe(DELIVERY_BY.VENDOR);
 
     expect(resolveDeliveryBy({
       governorate: "2",
-      unitCount: 1,
       vendorIds: [4],
     })).toBe(DELIVERY_BY.VENDOR);
   });
@@ -74,13 +76,11 @@ describe("resolveDeliveryBy", () => {
   it("falls back to the address when no governorate is stored", () => {
     expect(resolveDeliveryBy({
       addressText: "الشيخ زايد، الجيزة",
-      unitCount: 1,
       vendorIds: [4],
     })).toBe(DELIVERY_BY.VENDOR);
 
     expect(resolveDeliveryBy({
       addressText: "سموحة، الاسكندرية",
-      unitCount: 1,
       vendorIds: [4],
     })).toBe(DELIVERY_BY.HOMIX);
   });
@@ -88,7 +88,6 @@ describe("resolveDeliveryBy", () => {
   it("defaults to Homix when the address names no governorate at all", () => {
     expect(resolveDeliveryBy({
       addressText: "شارع ١٢ عمارة ٣",
-      unitCount: 1,
       vendorIds: [4],
     })).toBe(DELIVERY_BY.HOMIX);
   });

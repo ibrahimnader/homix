@@ -2,14 +2,14 @@
  * تحديد «التوصيل بواسطة» تلقائياً عند إنشاء الطلب.
  *
  * The rule the business gave, in order of precedence:
- *   • أكثر من صنف واحد في الطلب الأصلي  → توصيل هوميكس
  *   • التوصيل خارج القاهرة والجيزة      → توصيل هوميكس
  *   • أصناف من أكثر من بائع             → توصيل هوميكس
  *   • غير ذلك (بائع واحد وداخل القاهرة/الجيزة) → توصيل بائع
+ *     (عدد الأصناف لا يهم: عدة أصناف من نفس البائع تُسلَّم من البائع)
  *
- * A Shopify order is split into one Homix order per unit, so the counts here
- * are the parent order's, not the split's — otherwise every split looks like a
- * single-item order and the first rule never fires.
+ * A Shopify order is split into one Homix order per unit, so the vendor set
+ * here is the parent order's, not the split's — otherwise every split of a
+ * multi-vendor order would look like a single-vendor one.
  */
 
 import {
@@ -84,8 +84,6 @@ export type DeliveryRoutingInput = {
   governorate?: unknown;
   /** العنوان الكامل — يُستخدم حين لا تكون المحافظة محسومة. */
   addressText?: unknown;
-  /** عدد الأصناف في الطلب الأصلي قبل التقسيم. */
-  unitCount: number;
   /** معرّفات بائعي كل أصناف الطلب الأصلي. */
   vendorIds: ReadonlyArray<unknown>;
 };
@@ -94,13 +92,8 @@ export type DeliveryRoutingInput = {
 export const resolveDeliveryBy = ({
   addressText,
   governorate,
-  unitCount,
   vendorIds,
 }: DeliveryRoutingInput): number => {
-  if (Number(unitCount) > 1) {
-    return DELIVERY_BY.HOMIX;
-  }
-
   const distinctVendors = new Set(
     vendorIds
       .filter((vendorId) => vendorId !== null && vendorId !== undefined && vendorId !== "")

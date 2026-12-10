@@ -65,8 +65,22 @@ describe("deriveStatusPatch: shipment status as source", () => {
     expect(patch.shipmentStatus).toBeUndefined();
   });
 
-  it.each([3, 6, 8, 10, 11, 12])("shipment %i changes nothing (in the order/confirmation columns)", (shipmentStatus) => {
+  it.each([3, 6, 8, 10, 12])("shipment %i changes nothing (in the order/confirmation columns)", (shipmentStatus) => {
     expect(derive({ status: 2, shipmentStatus: 99, confirmationStatus: 2 }, { shipmentStatus })).toEqual({});
+  });
+
+  describe("shipment 11 (scheduled) puts a manufacturing order in the warehouse", () => {
+    it("an order «قيد التصنيع» (2) becomes «في المخزن» (8) with manufacture stage 7", () => {
+      const patch = deriveAll({ status: 2, shipmentStatus: 3, confirmationStatus: 2, manufactureStatus: 2 }, { shipmentStatus: 11 });
+      expect(patch).toMatchObject({ status: 8, manufactureStatus: 7, scheduleStatus: 1 });
+    });
+    it.each([1, 3, 4, 5, 6, 8])("an order in status %i is left alone (only the schedule follows)", (status) => {
+      expect(deriveAll({ status, shipmentStatus: 3, confirmationStatus: 2 }, { shipmentStatus: 11 })).toEqual({ scheduleStatus: 1 });
+    });
+    it("scheduling through the schedule column does the same", () => {
+      expect(deriveAll({ status: 2, shipmentStatus: 3, confirmationStatus: 2, manufactureStatus: 2 }, { scheduleStatus: 1 }))
+        .toMatchObject({ status: 8, shipmentStatus: 11, manufactureStatus: 7 });
+    });
   });
 
   describe("shipment 1 (pending) sends the order back to manufacturing", () => {
@@ -263,8 +277,8 @@ describe("deriveStatusPatch: explicit values, priority, reopening", () => {
 describe("matrix data", () => {
   it("shipment rules mirror the order rules (13..21 <-> 9..17 and the 4/5/2/7/9 pairs)", () => {
     expect(Object.fromEntries(Object.entries(SHIPMENT_STATUS_RULES).map(([k, v]) => [k, v.status?.value]))).toEqual({
-      // 1 (pending) is the one-way rule that sends an order back to manufacturing (2); the rest mirror the order rules
-      1: 2, 2: 8, 4: 5, 5: 4, 7: 6, 9: 7, 13: 9, 14: 10, 15: 11, 16: 12, 17: 13, 18: 14, 19: 15, 20: 16, 21: 17,
+      // 1 (pending) is the one-way rule that sends an order back to manufacturing (2); 11 (scheduled) puts a manufacturing order in the warehouse (8); the rest mirror the order rules
+      1: 2, 2: 8, 4: 5, 11: 8, 5: 4, 7: 6, 9: 7, 13: 9, 14: 10, 15: 11, 16: 12, 17: 13, 18: 14, 19: 15, 20: 16, 21: 17,
     });
     expect(Object.keys(ORDER_STATUS_RULES).map(Number).sort((a, b) => a - b)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
   });

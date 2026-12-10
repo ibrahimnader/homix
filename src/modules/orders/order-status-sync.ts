@@ -137,6 +137,13 @@ export const ORDER_STATUS_RULES: Readonly<Record<number, StatusRule>> = (() => {
   return rules;
 })();
 
+/** Scheduling a delivery means the goods are ready in the warehouse: an order still «قيد التصنيع» (2) moves to «في المخزن» (8)
+ *  with the matching manufacture stage. Orders in any other status (pending, confirmed, delivered, cancelled...) are left alone. */
+const SCHEDULED_ORDER_IN_WAREHOUSE: StatusRule = {
+  status: { value: O.IN_INVENTORY, onlyIfCurrentIn: [O.IN_PROGRESS] },
+  manufactureStatus: { value: M.IN_WAREHOUSE, onlyIfOtherCurrentIn: { field: "status", values: [O.IN_PROGRESS] } },
+};
+
 /** Matrix 2: shipment status -> order status (+ confirmation / manufacture / schedule counterparts).
  *  Shipment 3, 10, 12 -> manufacture only, 11 -> schedule 1 only; 6, 8 derive nothing; 1 (pending) puts an order that
  *  was in the warehouse (8) or delivered (5) back to «قيد التصنيع» (2). */
@@ -156,7 +163,7 @@ export const SHIPMENT_STATUS_RULES: Readonly<Record<number, StatusRule>> = (() =
   rules[S.READY_FOR_DELIVERY] = { manufactureStatus: manufactureTarget(M.READY_FOR_DELIVERY) };
   rules[S.OUT_FOR_DELIVERY] = { manufactureStatus: manufactureTarget(M.DELIVERED) };
   rules[S.FAILED_DELIVERY] = { manufactureStatus: manufactureTarget(M.FAILED_TO_DELIVER) };
-  rules[S.SCHEDULED] = { scheduleStatus: { value: SC.SCHEDULED } };
+  rules[S.SCHEDULED] = { scheduleStatus: { value: SC.SCHEDULED }, ...SCHEDULED_ORDER_IN_WAREHOUSE };
   /* Sending a shipment back to «معلقة» puts the order back in manufacturing: an order that sat in the warehouse (8) — or was
      marked delivered (5, the regression confirmation guards that one) — becomes «قيد التصنيع» again, with the matching
      manufacture stage. Orders that never started manufacturing (1, 3) and cancelled/returned ones are left alone. */
@@ -193,7 +200,7 @@ export const MANUFACTURE_STATUS_RULES: Readonly<Record<number, StatusRule>> = ((
 /** Matrix 5: schedule status -> shipment / order / manufacture / confirmation. Scheduled (1) books the shipment; the
  *  three cancel reasons (4 delay, 5 changed mind, 6 no response) cancel it like the matching order cancel variant. */
 export const SCHEDULE_STATUS_RULES: Readonly<Record<number, StatusRule>> = (() => {
-  const rules: Record<number, StatusRule> = { [SC.SCHEDULED]: { shipmentStatus: { value: S.SCHEDULED } } };
+  const rules: Record<number, StatusRule> = { [SC.SCHEDULED]: { shipmentStatus: { value: S.SCHEDULED }, ...SCHEDULED_ORDER_IN_WAREHOUSE } };
   for (const [orderStatusKey, scheduleStatus] of Object.entries(SCHEDULE_STATUS_BY_ORDER_STATUS)) {
     const orderStatus = Number(orderStatusKey);
     const confirmation = CONFIRMATION_STATUS_BY_ORDER_STATUS[orderStatus];

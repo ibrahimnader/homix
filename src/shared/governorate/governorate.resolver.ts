@@ -41,7 +41,7 @@ const GOVERNORATE_ALIASES: Record<number, string[]> = {
     "tagamoa", "tagamoa el khames", "fifth settlement", "5th settlement", "el shorouk", "shorouk",
     "badr city", "obour city", "el obour", "mokattam", "zamalek", "downtown cairo", "shubra", "ain shams",
     "el marg", "katameya", "mostakbal city", "new administrative capital", "sheraton heliopolis",
-    "el sayeda zeinab", "sayeda zeinab", "zeitoun", "matareya", "hadayek el qobba", "el basatin", "basateen",
+    "el sayeda zeinab", "sayeda zeinab", "gesr el suez", "gisr el suez", "gesr elsuez", "obour", "el obour city", "القطامية", "القطاميه", "zeitoun", "matareya", "hadayek el qobba", "el basatin", "basateen",
     "el sherouk", "el tagamoa", "tagamoa al khamis", "new capital", "العاصمة الادارية", "العاصمه الاداريه",
     /* «الزيتون الغربية» حي في القاهرة: بدون هذا الاسم الأطول تطغى كلمة «الغربية» (محافظة 7) على «الزيتون». */
     "الزيتون الغربية", "الزيتون الشرقية", "zeitoun el gharbia",
@@ -69,8 +69,8 @@ const GOVERNORATE_ALIASES: Record<number, string[]> = {
   8: ["المنيا", "منيا", "ملوي", "بني مزار", "مغاغة", "سمالوط", "minya", "menia"],
   9: ["المنوفية", "منوفية", "شبين الكوم", "شبين", "منوف", "اشمون", "قويسنا", "السادات", "بركة السبع", "menoufia", "monufia"],
   10: ["الفيوم", "فيوم", "سنورس", "ابشواي", "طامية", "اطسا", "fayoum", "faiyum"],
-  11: ["القليوبية", "قليوبية", "بنها", "شبرا الخيمة", "قليوب", "الخانكة", "طوخ", "قها", "كفر شكر", "قليوبيه", "qalyubia", "banha", "shubra el kheima"],
-  12: ["بني سويف", "بنى سويف", "الواسطى", "ببا", "الفشن", "ناصر", "beni suef"],
+  11: ["القليوبية", "قليوبية", "بنها", "شبرا الخيمة", "قليوب", "الخانكة", "طوخ", "قها", "كفر شكر", "قليوبيه", "qalyubia", "banha", "shubra el kheima", "شبين القناطر", "بهتيم", "القناطر الخيرية"],
+  12: ["بني سويف", "بنى سويف", "الواسطى", "ببا", "الفشن", "beni suef"],
   13: ["اسيوط", "ديروط", "منفلوط", "ابنوب", "القوصية", "صدفا", "assiut", "asyut"],
   14: ["سوهاج", "طهطا", "جرجا", "اخميم", "البلينا", "المراغة", "sohag"],
   15: ["قنا", "نجع حمادي", "دشنا", "قوص", "ابو تشت", "فرشوط", "qena"],
@@ -135,13 +135,25 @@ const stripDefiniteArticle = (token: string): string =>
 
 type AliasEntry = {
   governorateId: number | null;
+  /** اسم المحافظة نفسه (القاهرة، Giza...) وليس حيّاً أو مدينة داخلها — وهو الأضعف لأن قوائم الاختيار تُملأ بالافتراضي كثيراً. */
+  generic: boolean;
   /** عدد الكلمات في الاسم — يحدد حجم النافذة عند المقارنة. */
   length: number;
   text: string;
 };
 
+/** Spellings that name the governorate itself; everything else in the alias lists is a district or city inside it. */
+const GENERIC_NAMES = new Set([
+  "cairo", "giza", "alexandria", "alex", "suez", "sharqia", "dakahlia", "gharbia", "beheira", "minya", "menia", "menoufia",
+  "monufia", "fayoum", "faiyum", "qalyubia", "beni suef", "assiut", "asyut", "sohag", "qena", "aswan", "luxor", "ismailia",
+  "port said", "portsaid", "damietta", "matrouh", "matruh", "marsa matrouh", "red sea", "north sinai", "south sinai",
+  "new valley", "kafr el sheikh", "kafr elsheikh", "kafr alsheikh", "kafrelsheikh", "mansoura",
+  "جيزه", "شرقيه", "دقهليه", "غربيه", "بحيره", "منيا", "منوفيه", "فيوم", "قليوبيه", "اسكندريه", "سكندريه", "اسماعيليه", "سويس", "قاهره",
+]);
+
 const buildAliasIndex = (): AliasEntry[] => {
   const entries = new Map<string, AliasEntry>();
+  const labelTexts = new Set<string>();
 
   const add = (rawAlias: string, governorateId: number | null): void => {
     const normalized = normalizeArabic(rawAlias);
@@ -155,9 +167,12 @@ const buildAliasIndex = (): AliasEntry[] => {
       return;
     }
 
-    entries.set(text, { governorateId, length: words.length, text });
+    entries.set(text, { generic: labelTexts.has(text) || GENERIC_NAMES.has(text), governorateId, length: words.length, text });
   };
 
+  Object.entries(GOVERNORATES).forEach(([, label]) => {
+    labelTexts.add(normalizeArabic(label).split(" ").map(stripDefiniteArticle).filter(Boolean).join(" "));
+  });
   Object.entries(GOVERNORATES).forEach(([id, label]) => add(label, Number(id)));
   Object.entries(GOVERNORATE_ALIASES).forEach(([id, aliases]) => {
     aliases.forEach((alias) => add(alias, Number(id)));
@@ -240,28 +255,102 @@ export type GovernorateMatch = {
  * the smallest edit distance on the longest alias wins.
  */
 /**
- * Addresses typed or exported as «street-city-province-Egypt» (or «Cairo-Egypt-city») name the province right next to the
- * country. That segment is far more reliable than any word elsewhere in the line («الزيتون الغربيه» is a Cairo
- * neighbourhood, not Gharbia), so it is tried first.
+ * Addresses reach us as «street-city-province-Egypt»: the street and city are typed by the customer, the province is a
+ * dropdown that is very often left on its default («Cairo»), so it is the weakest signal. Every segment is read on its
+ * own and the governorates are scored:
+ *   • the city segment (last before the province) weighs most, the street next, the province least — so a default
+ *     «Cairo» in the dropdown loses to a city the customer typed;
+ *   • a district or city («الشيخ زايد», «امبابة», «الزيتون الغربية») beats the bare name of a governorate («القاهرة», «Giza»):
+ *     the bare name is what a default dropdown or a half-typed line looks like, a district is a deliberate detail;
+ *   • a longer alias wins ties («جسر السويس» over «السويس»).
+ * Nothing recognizable falls back to the whole-line fuzzy match.
  */
 const COUNTRY_SEGMENTS = new Set(["egypt", "مصر"]);
-const matchSegmentBesideCountry = (address: unknown): GovernorateMatch | null => {
-  const segments = String(address ?? "").split(/[-,،/|]+/).map((segment) => segment.trim()).filter(Boolean);
-  for (let index = 0; index < segments.length; index += 1) {
-    if (!COUNTRY_SEGMENTS.has(normalizeArabic(segments[index]))) {
-      continue;
-    }
-    const neighbour = segments[index - 1];
-    const match = neighbour ? matchGovernorateInText(neighbour) : null;
-    if (match) {
-      return match;
+/** Very short aliases («ناصر», «فيصل», «زايد») are also ordinary street words, so they never outrank an explicit governorate name. */
+const MIN_SPECIFIC_ALIAS_LENGTH = 5;
+const isSpecificHit = (hit: SegmentHit): boolean => !hit.entry.generic && hit.entry.text.length >= MIN_SPECIFIC_ALIAS_LENGTH;
+
+const SEGMENT_SPLIT = /[-,،/|\n]+/;
+const WEIGHT_CITY = 3;
+const WEIGHT_STREET = 2;
+const WEIGHT_PROVINCE = 1;
+const CITY_BONUS = 0.05;
+
+type SegmentHit = { entry: AliasEntry; weight: number };
+
+/**
+ * A short city/province field with no exact alias may still be a misspelling («الاسكندىية»). Never run on a street line:
+ * long free text is full of words one letter away from some other governorate («القطامية» ~ «طامية» in Fayoum).
+ */
+const MAX_WORDS_FOR_FUZZY_SEGMENT = 3;
+const fuzzyHitInSegment = (segment: string, weight: number): SegmentHit[] => {
+  if (normalizeArabic(segment).split(" ").length > MAX_WORDS_FOR_FUZZY_SEGMENT) {
+    return [];
+  }
+  const match = matchGovernorateInText(segment);
+  const entry = match ? ALIAS_INDEX.find((candidate) => candidate.text === match.matchedAlias && candidate.governorateId === match.governorateId) : undefined;
+  return entry ? [{ entry, weight }] : [];
+};
+
+const hitsInSegment = (segment: string, weight: number): SegmentHit[] => {
+  const words = normalizeArabic(segment).split(" ").map(stripDefiniteArticle).filter(Boolean);
+  if (words.length === 0) {
+    return [];
+  }
+  let haystack = ` ${words.join(" ")} `;
+  const hits: SegmentHit[] = [];
+  for (const entry of ALIAS_INDEX) {
+    const needle = ` ${entry.text} `;
+    if (haystack.includes(needle)) {
+      hits.push({ entry, weight });
+      /* consume the words so «السويس» is not read again inside «جسر السويس» */
+      haystack = haystack.split(needle).join(" # ");
     }
   }
-  return null;
+  return hits;
+};
+
+const matchBySegments = (address: unknown): GovernorateMatch | null => {
+  const segments = String(address ?? "")
+    .split(SEGMENT_SPLIT)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment && !COUNTRY_SEGMENTS.has(normalizeArabic(segment)));
+  const hits: SegmentHit[] = [];
+  segments.forEach((segment, index) => {
+    const isProvince = segments.length >= 3 && index === segments.length - 1;
+    const isCity = segments.length >= 3 && index === segments.length - 2;
+    const weight = isProvince ? WEIGHT_PROVINCE : isCity ? WEIGHT_CITY : WEIGHT_STREET;
+    const exact = hitsInSegment(segment, weight);
+    hits.push(...(exact.length > 0 || weight === WEIGHT_STREET ? exact : fuzzyHitInSegment(segment, weight)));
+  });
+  const known = hits.filter((hit) => hit.entry.governorateId !== null);
+  if (known.length === 0) {
+    return null;
+  }
+  const specificHits = known.filter(isSpecificHit);
+  const pool = specificHits.length > 0 ? specificHits : known;
+  const scores = new Map<number, { score: number; best: AliasEntry }>();
+  for (const { entry, weight } of pool) {
+    const id = entry.governorateId as number;
+    const current = scores.get(id);
+    const hitScore = weight + (weight === WEIGHT_CITY ? CITY_BONUS : 0) + entry.text.length / 1000;
+    const score = (current?.score ?? 0) + hitScore;
+    scores.set(id, { best: current && current.best.text.length >= entry.text.length ? current.best : entry, score });
+  }
+  const [winner] = [...scores.entries()].sort((left, right) => right[1].score - left[1].score);
+  if (!winner) {
+    return null;
+  }
+  return {
+    governorateId: winner[0],
+    label: governorateLabel(winner[1].best),
+    matchType: "exact",
+    matchedAlias: winner[1].best.text,
+  };
 };
 
 export const matchGovernorate = (address: unknown): GovernorateMatch | null =>
-  matchSegmentBesideCountry(address) ?? matchGovernorateInText(address);
+  matchBySegments(address) ?? matchGovernorateInText(address);
 
 function matchGovernorateInText(address: unknown): GovernorateMatch | null {
   const normalized = normalizeArabic(address);

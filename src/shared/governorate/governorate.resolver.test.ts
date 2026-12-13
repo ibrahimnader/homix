@@ -144,7 +144,7 @@ describe("glued address tokens and the new capital", () => {
   });
 });
 
-describe("province written next to the country, and «الزيتون الغربية»", () => {
+describe("street / city / province segments and «الزيتون الغربية»", () => {
   it.each([
     "4ش خورشيد متفرع من ترعه الجبل الزيتون الغربيه 10-الزيتون-Cairo-Egypt",
     "4ش خورشيد متفرع من ترعه الجبل الزيتون الغربيه 10 Cairo-Egypt-الزيتون",
@@ -154,12 +154,42 @@ describe("province written next to the country, and «الزيتون الغرب�
     expect(matchGovernorate(address)?.governorateId).toBe(1);
   });
 
-  it("takes the province beside «Egypt» even when another governorate name appears earlier in the line", () => {
-    expect(matchGovernorate("شارع طنطا الرئيسي - المعادي - Giza - Egypt")?.governorateId).toBe(2);
+  it("does not trust the province dropdown left on its default («Cairo») over what the customer typed", () => {
+    expect(matchGovernorate("اسكندريه ..-اسكندريه-Cairo-Egypt")?.governorateId).toBe(3);
+    expect(matchGovernorate("وحدات مساكن المطار امبابه عماره 55أ 22-امبابه-Cairo-Egypt")?.governorateId).toBe(2);
+    expect(matchGovernorate("شبرا الخيمه ام بيومي شقه رقم 11 شارع ورشه الخشب-360621-Cairo-Egypt")?.governorateId).toBe(11);
+    expect(matchGovernorate("ثان المحلة الكبرى منطقة أبو دارع شقه-الغربية-Cairo-Egypt")?.governorateId).toBe(7);
+    expect(matchGovernorate("فيفا السخنه بجوار بنزينه الامارات قبل بورتو شقهB345-العين السخنه-Suez-Egypt")?.governorateId).toBe(29);
+  });
+
+  it("prefers the city the customer typed to a wrong province (Giza) picked from the dropdown", () => {
+    expect(matchGovernorate("جسر السويس ش الاربعين حديقه بدر بجوار مسجد المهدي شقه ٢٠-القاهره-Giza-Egypt")?.governorateId).toBe(1);
+  });
+
+  it("a district beats a bare governorate name, and the city segment beats the street", () => {
+    expect(matchGovernorate("شارع طنطا الرئيسي - المعادي - Giza - Egypt")?.governorateId).toBe(1);
+    expect(matchGovernorate("الشيخ زايد، القاهرة")?.governorateId).toBe(2);
   });
 
   it("still reads Gharbia for a real Gharbia address", () => {
     expect(matchGovernorate("طنطا - الغربية - مصر")?.governorateId).toBe(7);
     expect(matchGovernorate("شارع البحر، الغربية")?.governorateId).toBe(7);
+  });
+});
+
+describe("real addresses that were misread (regression set)", () => {
+  it.each([
+    ["4ش خورشيد متفرع من ترعه الجبل الزيتون الغربيه 10-الزيتون-Cairo-Egypt", 1],
+    ["شارع جمال عبد الناصر المعتمديه من شارع ناهيا عيادة دكتور احمد بهجت-Gizq-Cairo-Egypt", 1],
+    ["شبين القناطر شارع مسجد صقر - عزبة اليمن - القليوبية ١-شبين القناطر-Qalyubia-Egypt", 11],
+    ["شارع نادي الصيد الدقي شقه ١ الدور الارضي-Dokki-Cairo-Egypt", 2],
+    ["المخزن المنصوريه-الهرم-القاهره-مصر", 2],
+    ["القطامية الفرسان 42-القاهرة-Cairo-Egypt", 1],
+    ["٨٢ ش بورسعيد كامب شيزار دوى ٤ شقة ١١ ١١-الاسكندىية-Alexandria-Egypt", 3],
+    ["٣ ب عمارات الفاروقيه 503-Gesr El Suez-Cairo-Egypt", 1],
+    ["مجاوره 81, العاشر من رمضان مجاوره 81 -القاهرة-Cairo-Egypt", 4],
+    ["الغردقة شارع الشيراتون-Hurghada-Cairo-Egypt", 24],
+  ])("%s", (address, expected) => {
+    expect(matchGovernorate(address)?.governorateId).toBe(expected);
   });
 });

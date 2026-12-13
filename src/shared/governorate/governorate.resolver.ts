@@ -43,6 +43,8 @@ const GOVERNORATE_ALIASES: Record<number, string[]> = {
     "el marg", "katameya", "mostakbal city", "new administrative capital", "sheraton heliopolis",
     "el sayeda zeinab", "sayeda zeinab", "zeitoun", "matareya", "hadayek el qobba", "el basatin", "basateen",
     "el sherouk", "el tagamoa", "tagamoa al khamis", "new capital", "العاصمة الادارية", "العاصمه الاداريه",
+    /* «الزيتون الغربية» حي في القاهرة: بدون هذا الاسم الأطول تطغى كلمة «الغربية» (محافظة 7) على «الزيتون». */
+    "الزيتون الغربية", "الزيتون الشرقية", "zeitoun el gharbia",
   ],
   2: [
     "الجيزة", "جيزة", "الهرم", "فيصل", "الدقي", "المهندسين", "العجوزة",
@@ -237,7 +239,31 @@ export type GovernorateMatch = {
  * closely enough. An exact hit always beats a fuzzy one, and among fuzzy hits
  * the smallest edit distance on the longest alias wins.
  */
-export const matchGovernorate = (address: unknown): GovernorateMatch | null => {
+/**
+ * Addresses typed or exported as «street-city-province-Egypt» (or «Cairo-Egypt-city») name the province right next to the
+ * country. That segment is far more reliable than any word elsewhere in the line («الزيتون الغربيه» is a Cairo
+ * neighbourhood, not Gharbia), so it is tried first.
+ */
+const COUNTRY_SEGMENTS = new Set(["egypt", "مصر"]);
+const matchSegmentBesideCountry = (address: unknown): GovernorateMatch | null => {
+  const segments = String(address ?? "").split(/[-,،/|]+/).map((segment) => segment.trim()).filter(Boolean);
+  for (let index = 0; index < segments.length; index += 1) {
+    if (!COUNTRY_SEGMENTS.has(normalizeArabic(segments[index]))) {
+      continue;
+    }
+    const neighbour = segments[index - 1];
+    const match = neighbour ? matchGovernorateInText(neighbour) : null;
+    if (match) {
+      return match;
+    }
+  }
+  return null;
+};
+
+export const matchGovernorate = (address: unknown): GovernorateMatch | null =>
+  matchSegmentBesideCountry(address) ?? matchGovernorateInText(address);
+
+function matchGovernorateInText(address: unknown): GovernorateMatch | null {
   const normalized = normalizeArabic(address);
   if (!normalized) {
     return null;
@@ -297,7 +323,7 @@ export const matchGovernorate = (address: unknown): GovernorateMatch | null => {
     matchType: "fuzzy",
     matchedAlias: best.entry.text,
   };
-};
+}
 
 /**
  * The value to store in `Order.governorate`: the numeric id as a string, which

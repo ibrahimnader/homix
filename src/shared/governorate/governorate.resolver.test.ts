@@ -143,3 +143,23 @@ describe("glued address tokens and the new capital", () => {
     expect(matchGovernorate(address)?.governorateId).toBe(1);
   });
 });
+
+describe("province written next to the country, and «الزيتون الغربية»", () => {
+  it.each([
+    "4ش خورشيد متفرع من ترعه الجبل الزيتون الغربيه 10-الزيتون-Cairo-Egypt",
+    "4ش خورشيد متفرع من ترعه الجبل الزيتون الغربيه 10 Cairo-Egypt-الزيتون",
+    "الزيتون الغربية، القاهرة",
+    "الزيتون الغربية",
+  ])("resolves %s to Cairo, not Gharbia", (address) => {
+    expect(matchGovernorate(address)?.governorateId).toBe(1);
+  });
+
+  it("takes the province beside «Egypt» even when another governorate name appears earlier in the line", () => {
+    expect(matchGovernorate("شارع طنطا الرئيسي - المعادي - Giza - Egypt")?.governorateId).toBe(2);
+  });
+
+  it("still reads Gharbia for a real Gharbia address", () => {
+    expect(matchGovernorate("طنطا - الغربية - مصر")?.governorateId).toBe(7);
+    expect(matchGovernorate("شارع البحر، الغربية")?.governorateId).toBe(7);
+  });
+});

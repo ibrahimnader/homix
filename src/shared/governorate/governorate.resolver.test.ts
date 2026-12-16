@@ -224,3 +224,17 @@ describe("fields that mix signals", () => {
     expect(matchGovernorate(address)?.governorateId).toBe(expected);
   });
 });
+
+describe("«محافظة X» written out decides", () => {
+  it.each([
+    ["حي فيصل شارع ناصر أبراج الشرطة برج الكوثر الدور الرابع شقة 107-محافظة السويس--Egypt", 20],
+    ["محافظة الإسماعيلية الحي التاني تقاطع شارع دمنهور وبحري أعلى صيدلية", 18],
+    ["شارع المعز بجوار مسجد طنطا محافظة القاهرة", 1],
+  ])("%s", (address, expected) => {
+    expect(matchGovernorate(address)?.governorateId).toBe(expected);
+  });
+});
+
+it("«امام المحافظة» (the governorate building) is not a governorate name", () => {
+  expect(matchGovernorate("المنصورة شارع الجمهورية امام المحافظة شقة-المنثورة-Dakahlia-Egypt")?.governorateId).toBe(30);
+});

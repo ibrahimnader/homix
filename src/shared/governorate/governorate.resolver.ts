@@ -335,7 +335,35 @@ const hitsInSegment = (segment: string, weight: number): SegmentHit[] => {
   return hits;
 };
 
+/**
+ * «محافظة السويس» written out is the customer naming the governorate on purpose, so it outranks every other word in the line
+ * («حي فيصل» is a district of Suez, not Giza's Faisal).
+ */
+const GOVERNORATE_WORD = "محافظه";
+const MAX_WORDS_AFTER_GOVERNORATE_WORD = 3;
+const matchExplicitGovernorate = (address: unknown): GovernorateMatch | null => {
+  const words = normalizeArabic(address).split(" ").map(stripDefiniteArticle).filter(Boolean);
+  for (let index = 0; index < words.length; index += 1) {
+    if (words[index] !== GOVERNORATE_WORD) {
+      continue;
+    }
+    const following = words.slice(index + 1, index + 1 + MAX_WORDS_AFTER_GOVERNORATE_WORD).join(" ");
+    /* the governorate must be the very next word(s): «امام المحافظة شقة ... Dakahlia» is the governorate building, not a name */
+    const first = hitsInSegment(following, WEIGHT_STREET)
+      .filter((hit) => hit.entry.governorateId !== null && (following === hit.entry.text || following.startsWith(`${hit.entry.text} `)))
+      .sort((left, right) => right.entry.text.length - left.entry.text.length)[0];
+    if (first) {
+      return pickBest([first]);
+    }
+  }
+  return null;
+};
+
 const matchBySegments = (address: unknown): GovernorateMatch | null => {
+  const explicit = matchExplicitGovernorate(address);
+  if (explicit) {
+    return explicit;
+  }
   const segments = String(address ?? "")
     .split(SEGMENT_SPLIT)
     .map((segment) => segment.trim())

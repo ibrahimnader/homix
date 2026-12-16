@@ -193,3 +193,34 @@ describe("real addresses that were misread (regression set)", () => {
     expect(matchGovernorate(address)?.governorateId).toBe(expected);
   });
 });
+
+describe("landmarks in the street line never decide, and a typed non-Cairo city does", () => {
+  it.each([
+    ["5 ش الاسقفيه المنشيه الصغري امام مدرسه سانت كاترين 1-الاسكندريه-Alexandria-Egypt", 3],
+    ["5 ش الاسقفيه المنشيه الصغري امام مدرسه سانت كاترين 1-الاسكندريه-Egypt", 3],
+    ["21 شارع طنطا - ميدان اسوان - القاهرة", 1],
+    ["شارع بورسعيد الدور الثالث-القاهرة-Cairo-Egypt", 1],
+    ["شارع الجيش بجوار مسجد اسوان-الجيزة-Giza-Egypt", 2],
+    ["بجوار كنيسه المنيا الجديده-المعادي-Cairo-Egypt", 1],
+    ["مدينه فيصل عماره ٧٢ الدور السادس شقه ١-الاسكندريه-Alexandria-Egypt", 3],
+    ["المنصوره مساكن العبور برج الالفي الدور الخامس-المنصوره-Dakahlia-Egypt", 30],
+    ["التجمع الخامس منطقة 51 حي الجامعة الامريكية 9-Hurghada-Cairo-Egypt", 24],
+  ])("%s", (address, expected) => {
+    expect(matchGovernorate(address)?.governorateId).toBe(expected);
+  });
+
+  it("a real address that names the place itself after «ش» keeps working through the city field", () => {
+    expect(matchGovernorate("ش الهرم الدور الثاني-الهرم-Cairo-Egypt")?.governorateId).toBe(2);
+  });
+});
+
+describe("fields that mix signals", () => {
+  it.each([
+    ["الجيزة العمرانية الغربية ٤٠ شارع صلاح الدين-العمرانية الغربية الجيزة-Giza-Egypt", 2],
+    ["التجمع الخامس التسعين الشمالي كومباوند مكسيم فيللا ٣٢٨-Cairo & Giza-Cairo-Egypt", 1],
+    ["شنوان مركز شبين الكوم المزلقان البحري شارع ماهر منزل 4-القاهرة-Cairo-Egypt", 9],
+    ["بجوار مستشفى قليوب شارع شعبان طلبه شقه-El Kalioubia-Giza-Egypt", 11],
+  ])("%s", (address, expected) => {
+    expect(matchGovernorate(address)?.governorateId).toBe(expected);
+  });
+});

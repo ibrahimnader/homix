@@ -31,7 +31,7 @@ const GOVERNORATE_ALIASES: Record<number, string[]> = {
   1: [
     "القاهرة", "القاهره", "مصر الجديدة", "مدينة نصر", "المعادي", "حلوان",
     "شبرا", "عين شمس", "المرج", "التجمع", "التجمع الخامس", "القاهرة الجديدة",
-    "الرحاب", "مدينتي", "الشروق", "بدر", "العبور", "المقطم", "الزمالك",
+    "عين شمس الشرقية", "عين شمس الغربية", "الرحاب", "مدينتي", "الشروق", "بدر", "العبور", "المقطم", "الزمالك",
     "وسط البلد", "الزيتون", "المطرية", "السيدة زينب", "حدائق القبة",
     /* «جسر السويس» منطقة في القاهرة وليست محافظة السويس: الاسم الأطول يغلب «السويس» (محافظة 20). */
     "جسر السويس", "كوبري جسر السويس", "جسر السويس الجديد", "ميدان جسر السويس",
@@ -48,7 +48,7 @@ const GOVERNORATE_ALIASES: Record<number, string[]> = {
   ],
   2: [
     "الجيزة", "جيزة", "الهرم", "فيصل", "الدقي", "المهندسين", "العجوزة",
-    "6 اكتوبر", "السادس من اكتوبر", "اكتوبر", "الشيخ زايد", "زايد",
+    "العمرانية", "العمرانية الغربية", "6 اكتوبر", "السادس من اكتوبر", "اكتوبر", "الشيخ زايد", "زايد",
     "امبابة", "بولاق الدكرور", "الوراق", "كرداسة", "البدرشين", "الصف",
     "اطفيح", "العياط", "الحوامدية", "منشية القناطر", "ابو النمرس",
     "giza", "6th of october", "sheikh zayed", "dokki", "mohandessin", "haram",
@@ -69,7 +69,7 @@ const GOVERNORATE_ALIASES: Record<number, string[]> = {
   8: ["المنيا", "منيا", "ملوي", "بني مزار", "مغاغة", "سمالوط", "minya", "menia"],
   9: ["المنوفية", "منوفية", "شبين الكوم", "شبين", "منوف", "اشمون", "قويسنا", "السادات", "بركة السبع", "menoufia", "monufia"],
   10: ["الفيوم", "فيوم", "سنورس", "ابشواي", "طامية", "اطسا", "fayoum", "faiyum"],
-  11: ["القليوبية", "قليوبية", "بنها", "شبرا الخيمة", "قليوب", "الخانكة", "طوخ", "قها", "كفر شكر", "قليوبيه", "qalyubia", "banha", "shubra el kheima", "شبين القناطر", "بهتيم", "القناطر الخيرية"],
+  11: ["القليوبية", "قليوبية", "بنها", "شبرا الخيمة", "قليوب", "الخانكة", "طوخ", "قها", "كفر شكر", "قليوبيه", "qalyubia", "banha", "shubra el kheima", "شبين القناطر", "بهتيم", "القناطر الخيرية", "el kalioubia", "el kalyubia", "kalyubia", "kalioubia", "qalyoubia", "qalubia", "kaliubia", "al qalyubia"],
   12: ["بني سويف", "بنى سويف", "الواسطى", "ببا", "الفشن", "beni suef"],
   13: ["اسيوط", "ديروط", "منفلوط", "ابنوب", "القوصية", "صدفا", "assiut", "asyut"],
   14: ["سوهاج", "طهطا", "جرجا", "اخميم", "البلينا", "المراغة", "sohag"],
@@ -284,7 +284,9 @@ type SegmentHit = { entry: AliasEntry; weight: number };
  */
 const MAX_WORDS_FOR_FUZZY_SEGMENT = 3;
 const fuzzyHitInSegment = (segment: string, weight: number): SegmentHit[] => {
-  if (normalizeArabic(segment).split(" ").length > MAX_WORDS_FOR_FUZZY_SEGMENT) {
+  const segmentWords = normalizeArabic(segment).split(" ").map(stripDefiniteArticle).filter(Boolean);
+  /* «ميدان اسوان» has no exact hit because the landmark rule dropped it — fuzzy matching must not bring it back */
+  if (segmentWords.length > MAX_WORDS_FOR_FUZZY_SEGMENT || segmentWords.some((word) => LANDMARK_PREFIXES.has(word))) {
     return [];
   }
   const match = matchGovernorateInText(segment);
@@ -292,19 +294,42 @@ const fuzzyHitInSegment = (segment: string, weight: number): SegmentHit[] => {
   return entry ? [{ entry, weight }] : [];
 };
 
+/**
+ * A place name right after one of these words names a landmark or a street, not where the address is: «امام مدرسة سانت كاترين»
+ * is a school in Alexandria, «ش طنطا» a street in Cairo, «ميدان اسوان» a square. Such matches are read but never counted.
+ * (Already normalized: no definite article, ta marbuta as ha, alef forms folded.)
+ */
+const LANDMARK_PREFIXES = new Set([
+  "ش", "شارع", "شوارع", "ميدان", "طريق", "كوبري", "محور", "نفق", "محطه", "موقف", "سوق",
+  "مدرسه", "مدارس", "معهد", "جامعه", "كليه", "مسجد", "جامع", "كنيسه", "دير", "مستشفي", "مستوصف", "عياده", "صيدليه", "معمل",
+  "نادي", "مول", "مطعم", "كافيه", "كافيتريا", "مخبز", "بنك", "فندق", "كمبوند", "عماره", "عمارات", "برج", "ابراج", "مكتب", "شركه",
+]);
+
 const hitsInSegment = (segment: string, weight: number): SegmentHit[] => {
   const words = normalizeArabic(segment).split(" ").map(stripDefiniteArticle).filter(Boolean);
   if (words.length === 0) {
     return [];
   }
-  let haystack = ` ${words.join(" ")} `;
+  const consumed: boolean[] = words.map(() => false);
   const hits: SegmentHit[] = [];
   for (const entry of ALIAS_INDEX) {
-    const needle = ` ${entry.text} `;
-    if (haystack.includes(needle)) {
-      hits.push({ entry, weight });
+    const entryWords = entry.text.split(" ");
+    for (let start = 0; start + entryWords.length <= words.length; start += 1) {
+      if (consumed.slice(start, start + entryWords.length).some(Boolean)) {
+        continue;
+      }
+      if (!entryWords.every((word, offset) => words[start + offset] === word)) {
+        continue;
+      }
       /* consume the words so «السويس» is not read again inside «جسر السويس» */
-      haystack = haystack.split(needle).join(" # ");
+      for (let offset = 0; offset < entryWords.length; offset += 1) {
+        consumed[start + offset] = true;
+      }
+      const previous = start > 0 ? words[start - 1] : undefined;
+      if (previous !== undefined && LANDMARK_PREFIXES.has(previous)) {
+        continue;
+      }
+      hits.push({ entry, weight });
     }
   }
   return hits;
@@ -327,8 +352,20 @@ const matchBySegments = (address: unknown): GovernorateMatch | null => {
   if (known.length === 0) {
     return null;
   }
+  /* The city field is typed by the customer. When it names a governorate other than Cairo (the default people leave in the
+     dropdown) that decides it: nothing written in the street line — a school, a mosque, a street name — can overrule it. */
+  const allCityHits = known.filter((hit) => hit.weight === WEIGHT_CITY);
+  const cityHits = allCityHits.filter((hit) => hit.entry.governorateId !== CAIRO_GOVERNORATE_ID);
+  const cityNamesCairoToo = allCityHits.some((hit) => hit.entry.governorateId === CAIRO_GOVERNORATE_ID);
+  if (cityHits.length > 0 && !cityNamesCairoToo) {
+    const specificCityHits = cityHits.filter(isSpecificHit);
+    return pickBest(specificCityHits.length > 0 ? specificCityHits : cityHits);
+  }
   const specificHits = known.filter(isSpecificHit);
-  const pool = specificHits.length > 0 ? specificHits : known;
+  return pickBest(specificHits.length > 0 ? specificHits : known);
+};
+
+const pickBest = (pool: SegmentHit[]): GovernorateMatch | null => {
   const scores = new Map<number, { score: number; best: AliasEntry }>();
   for (const { entry, weight } of pool) {
     const id = entry.governorateId as number;

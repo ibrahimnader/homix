@@ -3,13 +3,15 @@ import {
   type InvoiceStatus,
 } from "./invoice.constants";
 import { fromCents, toCents } from "./invoice.money";
+
+const { PAYMENT_STATUS } = require("../../../config/constants") as { PAYMENT_STATUS: { PAID: number } };
 import type { AdjustmentRow, InvoiceRow, InvoiceTotals, LineRow, LineSnapshot } from "./invoice.types";
 
 const optionalCents = (value: unknown): number | null =>
   value === null || value === undefined || value === "" ? null : toCents(value);
 
 type EffectiveInput = Pick<LineRow, "fines" | "vendorDue" | "companyDue" | "finesOverride" | "vendorDueOverride" | "companyDueOverride">
-  & Partial<Pick<LineRow, "warehouseCostOverride" | "vendorShippingCostOverride" | "collectionOverride" | "collectionTotal" | "warehouseCost" | "vendorShippingCost" | "companyDueKind" | "isWarehouseDelivery">>;
+  & Partial<Pick<LineRow, "warehouseCostOverride" | "vendorShippingCostOverride" | "collectionOverride" | "collectionTotal" | "warehouseCost" | "vendorShippingCost" | "companyDueKind" | "isWarehouseDelivery" | "paymentStatus">>;
 
 /**
  * Effective (override-aware) per-line amounts in piasters. Reference model (owner decision, Nov 2026):
@@ -19,6 +21,9 @@ type EffectiveInput = Pick<LineRow, "fines" | "vendorDue" | "companyDue" | "fine
  *  vendor delivery (kind `vendorOwes`): balance = collection − cost − shipping;
  *                                       balance >= 0 → companyDue = balance, else vendorDue = −balance
  *                                       (no cost/collection/shipping override → the snapshot dues, which are the report's)
+ *                                       A PAID order was prepaid to Homix, so the vendor collected nothing: the collection in
+ *                                       that balance is 0 unless it was overridden — otherwise editing the shipping/cost cell of a
+ *                                       paid line flipped it into a debt of the vendor (collection − cost − shipping > 0).
  *  vendorDue  = vendorDueOverride  ?? derived   (a GROSS vendor due)
  *  companyDue = companyDueOverride ?? derived
  * Fines are their own column: they never alter vendorDue / companyDue and are subtracted once from the net.
@@ -45,7 +50,8 @@ export const effectiveLineCents = (line: EffectiveInput) => {
     derivedVendorDue = costOverride !== null ? cost : toCents(line.vendorDue);
     derivedCompanyDue = costOverride !== null ? 0 : toCents(line.companyDue);
   } else if (costOverride !== null || collectionOverride !== null || shippingOverride !== null) {
-    const balance = collection - cost - shipping;
+    const vendorCollection = collectionOverride ?? (Number(line.paymentStatus) === PAYMENT_STATUS.PAID ? 0 : collection);
+    const balance = vendorCollection - cost - shipping;
     derivedCompanyDue = Math.max(balance, 0);
     derivedVendorDue = Math.max(-balance, 0);
   } else {
@@ -73,7 +79,7 @@ export const lineNetCents = (line: EffectiveInput): number => {
 };
 
 export const computeTotals = (
-  lines: Array<Pick<LineRow, "state" | "fines" | "vendorDue" | "companyDue" | "finesOverride" | "vendorDueOverride" | "companyDueOverride" | "collectionTotal" | "warehouseCost" | "vendorShippingCost"> & Partial<Pick<LineRow, "warehouseCostOverride" | "vendorShippingCostOverride" | "collectionOverride" | "companyDueKind" | "isWarehouseDelivery">>>,
+  lines: Array<Pick<LineRow, "state" | "fines" | "vendorDue" | "companyDue" | "finesOverride" | "vendorDueOverride" | "companyDueOverride" | "collectionTotal" | "warehouseCost" | "vendorShippingCost"> & Partial<Pick<LineRow, "warehouseCostOverride" | "vendorShippingCostOverride" | "collectionOverride" | "companyDueKind" | "isWarehouseDelivery" | "paymentStatus">>>,
   adjustments: Array<Pick<AdjustmentRow, "kind" | "amount" | "removedAt">>,
 ): InvoiceTotals => {
   let ordersCount = 0;

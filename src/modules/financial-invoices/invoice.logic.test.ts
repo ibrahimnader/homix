@@ -274,3 +274,33 @@ describe("company due kinds", () => {
     expect(computeTotals([{ ...warehouse, companyDueOverride: "777" }], []).companyDueTotal).toBe(0);
   });
 });
+
+describe("paid vendor-delivered line: editing a cell must not turn it into a debt of the vendor", () => {
+  const paidLine = (extra: Record<string, unknown> = {}) => ({
+    state: "included" as const, fines: 0, finesOverride: null, vendorDueOverride: null, companyDueOverride: null,
+    collectionTotal: 2451, warehouseCost: 1128, vendorShippingCost: 250, vendorDue: 1378, companyDue: 0,
+    companyDueKind: "vendorOwes" as const, isWarehouseDelivery: false, paymentStatus: 2,
+    ...extra,
+  });
+
+  it("a shipping override equal to the system value keeps the paid line at vendorDue = cost + shipping", () => {
+    expect(effectiveLineCents(paidLine({ vendorShippingCostOverride: 250 }))).toMatchObject({ vendorDue: 137800, companyDue: 0 });
+  });
+
+  it("a cost override on a paid line re-derives against a zero vendor collection", () => {
+    expect(effectiveLineCents(paidLine({ warehouseCostOverride: 1000 }))).toMatchObject({ vendorDue: 125000, companyDue: 0 });
+  });
+
+  it("an explicit collection override still wins (the vendor did collect)", () => {
+    expect(effectiveLineCents(paidLine({ vendorShippingCostOverride: 250, collectionOverride: 2451 }))).toMatchObject({ vendorDue: 0, companyDue: 107300 });
+  });
+
+  it("a cash-on-delivery line keeps deriving from the collection", () => {
+    expect(effectiveLineCents(paidLine({ paymentStatus: 1, vendorShippingCostOverride: 250 }))).toMatchObject({ vendorDue: 0, companyDue: 107300 });
+  });
+
+  it("computeTotals nets the paid line in the vendor's favour", () => {
+    const totals = computeTotals([paidLine({ vendorShippingCostOverride: 250 }), paidLine({ vendorShippingCostOverride: 250 })], []);
+    expect(totals).toMatchObject({ companyDueTotal: 0, netAmount: 2756 });
+  });
+});

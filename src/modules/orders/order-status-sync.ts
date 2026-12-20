@@ -137,11 +137,13 @@ export const ORDER_STATUS_RULES: Readonly<Record<number, StatusRule>> = (() => {
   return rules;
 })();
 
-/** Scheduling a delivery means the goods are ready in the warehouse: an order still «قيد التصنيع» (2) moves to «في المخزن» (8)
- *  with the matching manufacture stage. Orders in any other status (pending, confirmed, delivered, cancelled...) are left alone. */
+/** Scheduling a delivery means the goods are ready in the warehouse: an order that is still pending (1), «قيد التصنيع» (2) or
+ *  confirmed (3) moves to «في المخزن» (8) with the matching manufacture stage. Delivered, in-warehouse and every cancelled/returned
+ *  order is left alone. */
+const BEFORE_WAREHOUSE_ORDER_STATUSES: ReadonlyArray<number> = [O.PENDING, O.IN_PROGRESS, O.CONFIRMED];
 const SCHEDULED_ORDER_IN_WAREHOUSE: StatusRule = {
-  status: { value: O.IN_INVENTORY, onlyIfCurrentIn: [O.IN_PROGRESS] },
-  manufactureStatus: { value: M.IN_WAREHOUSE, onlyIfOtherCurrentIn: { field: "status", values: [O.IN_PROGRESS] } },
+  status: { value: O.IN_INVENTORY, onlyIfCurrentIn: BEFORE_WAREHOUSE_ORDER_STATUSES },
+  manufactureStatus: { value: M.IN_WAREHOUSE, onlyIfOtherCurrentIn: { field: "status", values: BEFORE_WAREHOUSE_ORDER_STATUSES } },
 };
 
 /** Matrix 2: shipment status -> order status (+ confirmation / manufacture / schedule counterparts).
@@ -365,7 +367,46 @@ export const deriveStatusPatch = (
       derived.push({ field: target, from: current[target], to: entry.value, source });
     }
   }
+  applyScheduledDateRule(stored, incoming, current, changed, patch, derived);
   return { derived, patch };
+};
+
+/**
+ * A shipment that is given a (new or different) scheduled delivery date is a scheduled shipment, whatever else the row says:
+ *   • an order still pending (1), «قيد التصنيع» (2) or confirmed (3) moves to «في المخزن» (8) with manufacture stage 7;
+ *   • a blank schedule status becomes «مجدول» (1) — a date without a status showed up as an empty cell and, with no schedule
+ *     status, never reached the other links.
+ * Only a CHANGED date counts, so re-saving an edit form that re-sends the stored date does not undo a manual status. A status
+ * written explicitly in the same payload always wins, like every other derived value.
+ */
+const applyScheduledDateRule = (
+  stored: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+  current: Record<StatusField, number | null>,
+  changed: Partial<Record<StatusField, number>>,
+  patch: StatusPatch,
+  derived: DerivedChange[],
+): void => {
+  if (!Object.prototype.hasOwnProperty.call(incoming, "scheduledDeliveryDate")) return;
+  const next = toTime(incoming.scheduledDeliveryDate);
+  if (next === null || next === toTime(stored.scheduledDeliveryDate)) return;
+  const derive = (field: StatusField, value: number) => {
+    if (changed[field] !== undefined || patch[field] !== undefined || current[field] === value) return;
+    patch[field] = value;
+    derived.push({ field, from: current[field], to: value, source: "scheduleStatus" });
+  };
+  const beforeWarehouse = current.status !== null && BEFORE_WAREHOUSE_ORDER_STATUSES.includes(current.status);
+  if (beforeWarehouse) {
+    derive("status", O.IN_INVENTORY);
+    derive("manufactureStatus", M.IN_WAREHOUSE);
+  }
+  if (current.scheduleStatus === null && toStatusNumber(incoming.scheduleStatus) === null) derive("scheduleStatus", SC.SCHEDULED);
+};
+
+const toTime = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const time = new Date(value as string | number | Date).getTime();
+  return Number.isFinite(time) ? time : null;
 };
 
 /** Fields written as the derived part of an update (convenience for callers merging into a payload). */

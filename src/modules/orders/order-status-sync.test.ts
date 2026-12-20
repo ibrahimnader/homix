@@ -70,11 +70,11 @@ describe("deriveStatusPatch: shipment status as source", () => {
   });
 
   describe("shipment 11 (scheduled) puts a manufacturing order in the warehouse", () => {
-    it("an order «قيد التصنيع» (2) becomes «في المخزن» (8) with manufacture stage 7", () => {
-      const patch = deriveAll({ status: 2, shipmentStatus: 3, confirmationStatus: 2, manufactureStatus: 2 }, { shipmentStatus: 11 });
+    it.each([1, 2, 3])("an order in status %i (pending / in manufacturing / confirmed) becomes «في المخزن» (8) with manufacture stage 7", (status) => {
+      const patch = deriveAll({ status, shipmentStatus: 1, confirmationStatus: 2, manufactureStatus: 2 }, { shipmentStatus: 11 });
       expect(patch).toMatchObject({ status: 8, manufactureStatus: 7, scheduleStatus: 1 });
     });
-    it.each([1, 3, 4, 5, 6, 8])("an order in status %i is left alone (only the schedule follows)", (status) => {
+    it.each([4, 5, 6, 8])("an order in status %i is left alone (only the schedule follows)", (status) => {
       expect(deriveAll({ status, shipmentStatus: 3, confirmationStatus: 2 }, { shipmentStatus: 11 })).toEqual({ scheduleStatus: 1 });
     });
     it("scheduling through the schedule column does the same", () => {
@@ -400,13 +400,13 @@ describe("manufactureStatus and scheduleStatus links", () => {
         .toEqual({ status: 11, shipmentStatus: 15, manufactureStatus: 10, confirmationStatus: 7 });
     });
     it("schedule 1 books the shipment (11) from any shipment status; 2, 3, 7, 8, 9 derive nothing", () => {
-      expect(deriveAll(row({ shipmentStatus: 3 }), { scheduleStatus: 1 })).toEqual({ shipmentStatus: 11 });
-      expect(deriveAll(row({ shipmentStatus: 4 }), { scheduleStatus: 1 })).toEqual({ shipmentStatus: 11 });
+      expect(deriveAll(row({ status: 8, shipmentStatus: 3 }), { scheduleStatus: 1 })).toEqual({ shipmentStatus: 11 });
+      expect(deriveAll(row({ status: 8, shipmentStatus: 4 }), { scheduleStatus: 1 })).toEqual({ shipmentStatus: 11 });
       for (const schedule of [2, 3, 7, 8, 9]) expect(deriveAll(row({ shipmentStatus: 3 }), { scheduleStatus: schedule })).toEqual({});
     });
     it("shipment 11 sets schedule 1; shipment cancel 15/16/18 and order 11/12/14 set the schedule cancel reason", () => {
-      expect(deriveAll(row({ shipmentStatus: 1 }), { shipmentStatus: 11 })).toEqual({ scheduleStatus: 1 });
-      expect(deriveAll(row({ shipmentStatus: 1, scheduleStatus: 3 }), { shipmentStatus: 11 })).toEqual({ scheduleStatus: 1 });
+      expect(deriveAll(row({ status: 8, shipmentStatus: 1 }), { shipmentStatus: 11 })).toEqual({ scheduleStatus: 1 });
+      expect(deriveAll(row({ status: 8, shipmentStatus: 1, scheduleStatus: 3 }), { shipmentStatus: 11 })).toEqual({ scheduleStatus: 1 });
       expect(deriveAll(row({ status: 2, shipmentStatus: 3, scheduleStatus: 3 }), { shipmentStatus: 15 })).toMatchObject({ status: 11, scheduleStatus: 6 });
       expect(deriveAll(row({ status: 2, shipmentStatus: 3, scheduleStatus: 1 }), { status: 12 })).toMatchObject({ scheduleStatus: 5 });
       expect(deriveAll(row({ status: 2, shipmentStatus: 3, scheduleStatus: 4 }), { status: 12 }).scheduleStatus).toBe(5);
@@ -462,5 +462,39 @@ describe("shouldStampPoDate", () => {
     expect(isInManufacturing({ status: 2 })).toBe(true);
     expect(isInManufacturing({ manufactureStatus: 2 })).toBe(true);
     expect(isInManufacturing({ status: 3, manufactureStatus: 3 })).toBe(false);
+  });
+});
+
+describe("a scheduled delivery date puts the order in the warehouse", () => {
+  const stored = (fields: Record<string, unknown>) => ({ status: 2, shipmentStatus: 2, confirmationStatus: 2, manufactureStatus: 2, scheduleStatus: null, scheduledDeliveryDate: null, ...fields });
+  const NEW_DATE = "2026-12-21T22:00:00.000Z";
+
+  it.each([1, 2, 3])("a new date on an order in status %i moves it to «في المخزن» (8), manufacture 7, schedule «مجدول»", (status) => {
+    const { patch } = deriveStatusPatch(stored({ status }), { scheduledDeliveryDate: NEW_DATE });
+    expect(patch).toEqual({ status: 8, manufactureStatus: 7, scheduleStatus: 1 });
+  });
+
+  it.each([4, 5, 6, 8, 11, 16])("an order in status %i keeps its status when it gets a date (only a blank schedule status is filled)", (status) => {
+    const { patch } = deriveStatusPatch(stored({ status }), { scheduledDeliveryDate: NEW_DATE });
+    expect(patch).toEqual({ scheduleStatus: 1 });
+  });
+
+  it("does not touch an existing schedule status (postponed stays postponed) but still moves the order", () => {
+    expect(deriveStatusPatch(stored({ scheduleStatus: 3 }), { scheduledDeliveryDate: NEW_DATE }).patch).toEqual({ status: 8, manufactureStatus: 7 });
+  });
+
+  it("re-sending the stored date (an edit form) changes nothing", () => {
+    expect(deriveStatusPatch(stored({ scheduledDeliveryDate: NEW_DATE }), { scheduledDeliveryDate: NEW_DATE, status: 2 }).patch).toEqual({});
+  });
+
+  it("a changed date counts, clearing the date does not", () => {
+    expect(deriveStatusPatch(stored({ scheduledDeliveryDate: "2026-12-20T22:00:00.000Z" }), { scheduledDeliveryDate: NEW_DATE }).patch).toMatchObject({ status: 8 });
+    expect(deriveStatusPatch(stored({ scheduledDeliveryDate: NEW_DATE }), { scheduledDeliveryDate: null }).patch).toEqual({});
+    expect(deriveStatusPatch(stored({}), { scheduledDeliveryDate: "" }).patch).toEqual({});
+  });
+
+  it("a status written explicitly in the same payload wins", () => {
+    expect(deriveStatusPatch(stored({ status: 3 }), { scheduledDeliveryDate: NEW_DATE, status: 2 }).patch.status).toBeUndefined();
+    expect(deriveStatusPatch(stored({}), { scheduledDeliveryDate: NEW_DATE, scheduleStatus: 7 }).patch.scheduleStatus).toBeUndefined();
   });
 });

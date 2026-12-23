@@ -27,6 +27,8 @@ export type FineOrder = {
   expectedDeliveryDate: Date | string | null;
   deliveryDate: Date | string | null;
   shippingReceiveDate?: Date | string | null;
+  /** when the order last entered «في المخزن» (8), from the status log — delay fines stop there */
+  warehouseAt?: Date | string | null;
   subTotalPrice: number;
   totalPrice: number;
   shippingFees?: number | string | null;
@@ -50,7 +52,8 @@ export function calculateFineForRule(rule: FineRule, order: FineOrder, now = new
   const due = order.expectedDeliveryDate && new Date(order.expectedDeliveryDate);
   if (!due || !Number.isFinite(due.getTime())) return 0;
   const finalEvent = rule.trigger !== "delivery_delay" || [4, 5, 6, 7, 8, ...CLOSED_ORDER_STATUSES].includes(Number(order.status));
-  const completedAt = Number(order.status) === 8 ? order.shippingReceiveDate : order.deliveryDate;
+  /* A delay fine stops the moment the order is in the warehouse: the log time of that move, else the recorded receive date. */
+  const completedAt = Number(order.status) === 8 ? (order.warehouseAt ?? order.shippingReceiveDate) : order.deliveryDate;
   const end = completedAt ? new Date(completedAt) : finalEvent && order.updatedAt ? new Date(order.updatedAt) : now;
   const chargeStart = Math.max(due.getTime() + safe(rule.graceHours) * 3_600_000, new Date(rule.effectiveFrom).getTime());
   const elapsedHours = (end.getTime() - chargeStart) / 3_600_000;

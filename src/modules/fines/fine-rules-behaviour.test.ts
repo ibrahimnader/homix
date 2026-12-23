@@ -129,3 +129,26 @@ describe("recalculateRuleFines", () => {
     expect(String(mockQuery.mock.calls[3][0])).toContain('"waivedAt" IS NULL'); // orders.fine sums non-waived only
   });
 });
+
+describe("a delay fine stops when the order is in the warehouse", () => {
+  const delay = rule({ trigger: "delivery_delay", amountType: "percent", amount: 1, frequency: "daily", basis: "total", graceHours: 24, maxAmount: null });
+  const warehouse = (extra: Partial<FineOrder> = {}) => order({ status: 8, deliveryDate: null, updatedAt: "2026-10-30T00:00:00.000Z", ...extra });
+
+  test("stops at the time the order entered the warehouse, not at a later edit", () => {
+    // due 10 Oct + 24h grace → charge starts 11 Oct; in the warehouse on 14 Oct (3 days → 36); edited again on 30 Oct (would be 19 days)
+    expect(calculateFineForRule(delay, warehouse({ warehouseAt: "2026-10-14T00:00:00.000Z" }), at("2026-11-05T00:00:00.000Z"))).toBe(36);
+  });
+
+  test("falls back to the receive date, then to the last update, when the log time is unknown", () => {
+    expect(calculateFineForRule(delay, warehouse({ shippingReceiveDate: "2026-10-12T12:00:00.000Z" }), at("2026-11-05T00:00:00.000Z"))).toBe(24);
+    expect(calculateFineForRule(delay, warehouse(), at("2026-11-05T00:00:00.000Z"))).toBe(228);
+  });
+
+  test("an order that entered the warehouse before the charge start is not fined", () => {
+    expect(calculateFineForRule(delay, warehouse({ warehouseAt: "2026-10-10T12:00:00.000Z" }), at("2026-11-05T00:00:00.000Z"))).toBe(0);
+  });
+
+  test("an order not in the warehouse keeps accruing until now", () => {
+    expect(calculateFineForRule(delay, order({ status: 2 }), at("2026-10-14T00:00:00.000Z"))).toBe(36);
+  });
+});

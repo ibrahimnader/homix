@@ -7,7 +7,9 @@ export async function recalculateRuleFines(): Promise<number> {
   const rules = await sequelize.query<FineRule>('SELECT * FROM fine_rules WHERE active = TRUE AND "deletedAt" IS NULL AND trigger <> \'manual\'', { type: QueryTypes.SELECT });
   const orders = await sequelize.query<FineOrder & { id: number }>(`
     SELECT id, status, "shipmentStatus", "orderDate", "expectedDeliveryDate", "deliveryDate", "shippingReceiveDate", "updatedAt",
-      "subTotalPrice", "totalPrice", "shippingFees", "totalCost" FROM orders
+      "subTotalPrice", "totalPrice", "shippingFees", "totalCost",
+      CASE WHEN status = 8 THEN (SELECT MAX("createdAt") FROM logs WHERE "entityType" = 'order' AND "entityId" = orders.id AND field = 'status' AND "to" = '8') END AS "warehouseAt"
+    FROM orders
     WHERE "deletedAt" IS NULL AND "expectedDeliveryDate" IS NOT NULL
   `, { type: QueryTypes.SELECT });
   let changed = 0;

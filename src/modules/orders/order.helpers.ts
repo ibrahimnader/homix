@@ -25,6 +25,7 @@ import {
   SHIPMENT_TYPE_LABELS,
 } from "../shipments/shipment.constants";
 import type { OrderPriorityKey, SellerChatMessage } from "./order.types";
+import { shouldStampDeliveryDate } from "./order-delivery-stamp";
 
 type PlainRecord = Record<string, unknown>;
 type Plainable = PlainRecord | { toJSON: () => PlainRecord };
@@ -434,11 +435,14 @@ export const normalizeOrderMutationPayload = (
     Reflect.deleteProperty(payload, "shippedFromInventory");
   }
 
-  if (nextStatus === ORDER_STATUS.DELIVERED) {
-    const currentDeliveryDate = toIsoString(payload.deliveryDate) ?? toIsoString(existing.deliveryDate);
-    if (!currentDeliveryDate) {
-      payload.deliveryDate = new Date().toISOString();
-    }
+  /* stamped when the order BECOMES delivered only — re-saving an old delivered order must not give it today's date */
+  if (shouldStampDeliveryDate({
+    nextStatus,
+    payloadDeliveryDate: toIsoString(payload.deliveryDate),
+    previousStatus: existing.status,
+    storedDeliveryDate: toIsoString(existing.deliveryDate),
+  })) {
+    payload.deliveryDate = new Date().toISOString();
   }
 
   payload.priority = resolveOrderPriority(

@@ -60,6 +60,7 @@ const Log = require("../logs/log.model");
 const PREFIX = "H";
 const CUSTOM_PREFIX = "CU";
 const { resolveExpectedDeliveryDate } = require("../../../src/modules/orders/order-fines");
+const { shouldStampDeliveryDate } = require("../../../src/modules/orders/order-delivery-stamp");
 const {
   deriveStatusPatch,
   shouldStampPoDate,
@@ -1811,11 +1812,12 @@ class OrderService {
     }
     if (orderData.status) {
       if (Number(order.status) !== Number(orderData.status)) {
-        if (
-          Number(orderData.status) === ORDER_STATUS.DELIVERED &&
-          !orderData.deliveryDate &&
-          !order.deliveryDate
-        ) {
+        if (shouldStampDeliveryDate({
+          nextStatus: orderData.status,
+          payloadDeliveryDate: orderData.deliveryDate,
+          previousStatus: order.status,
+          storedDeliveryDate: order.deliveryDate,
+        })) {
           orderData.deliveryDate = new Date();
         }
         await OrderService.sendNotification(
@@ -2045,11 +2047,12 @@ class OrderService {
           }),
         );
         if (Number(order.status) !== Number(orderData.status)) {
-          if (
-            Number(orderData.status) === ORDER_STATUS.DELIVERED &&
-            !orderData.deliveryDate &&
-            !order.deliveryDate
-          ) {
+          if (shouldStampDeliveryDate({
+            nextStatus: orderData.status,
+            payloadDeliveryDate: orderData.deliveryDate,
+            previousStatus: order.status,
+            storedDeliveryDate: order.deliveryDate,
+          })) {
             orderData.deliveryDate = new Date();
           }
 
@@ -2174,11 +2177,12 @@ class OrderService {
       }
 
       const nextStatus = Number(perOrderData.status || order.status) || null;
-      if (
-        nextStatus === ORDER_STATUS.DELIVERED &&
-        !perOrderData.deliveryDate &&
-        !order.deliveryDate
-      ) {
+      if (shouldStampDeliveryDate({
+        nextStatus,
+        payloadDeliveryDate: perOrderData.deliveryDate,
+        previousStatus: order.status,
+        storedDeliveryDate: order.deliveryDate,
+      })) {
         perOrderData.deliveryDate = new Date();
       }
 

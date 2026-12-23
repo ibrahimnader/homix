@@ -75,7 +75,7 @@ describe("deleted rules are hidden but records keep the rule name", () => {
 
   test("calculation never applies a deleted rule", () => {
     const rule: FineRule = { id: 1, trigger: "delivery_delay", amountType: "fixed", amount: 100, frequency: "once", basis: "cost", graceHours: 0, maxAmount: null, effectiveFrom: "2026-10-01T00:00:00.000Z", active: true };
-    const order = { status: 2, orderDate: "2026-10-02T00:00:00.000Z", expectedDeliveryDate: "2026-10-05T00:00:00.000Z", deliveryDate: null, subTotalPrice: 1, totalPrice: 1, commission: 1, totalCost: 1 };
+    const order = { status: 2, orderDate: "2026-10-02T00:00:00.000Z", expectedDeliveryDate: "2026-10-05T00:00:00.000Z", deliveryDate: null, subTotalPrice: 1, totalPrice: 1, shippingFees: 0, totalCost: 1 };
     const now = new Date("2026-10-10T00:00:00.000Z");
     expect(calculateFineForRule(rule, order, now)).toBe(100);
     expect(calculateFineForRule({ ...rule, deletedAt: "2026-10-09T00:00:00.000Z" }, order, now)).toBe(0);

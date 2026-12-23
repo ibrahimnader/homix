@@ -111,7 +111,7 @@ describe("POST /fines/records/:id/waive", () => {
 
 describe("POST /fines/records/manual", () => {
   const rule = { id: 3, trigger: "manual", active: true, amountType: "percent", amount: 10, basis: "cost", maxAmount: 500 };
-  const order = { id: 11, subTotalPrice: 1000, totalPrice: 1200, commission: 200, totalCost: 7000 };
+  const order = { id: 11, subTotalPrice: 1000, totalPrice: 1200, shippingFees: 0, totalCost: 7000 };
   const post = (body: unknown) => request(settle()).post("/fines/records/manual").send(body as object);
 
   test("by operation number: percent of basis, capped, inserted against the real order id", async () => {

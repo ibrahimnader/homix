@@ -13,7 +13,7 @@ const rule = (extra: Partial<FineRule> = {}): FineRule => ({
 });
 const order = (extra: Partial<FineOrder> = {}): FineOrder => ({
   status: 2, orderDate: "2026-10-02T00:00:00.000Z", expectedDeliveryDate: "2026-10-10T00:00:00.000Z", deliveryDate: null, updatedAt: "2026-10-12T00:00:00.000Z",
-  subTotalPrice: 1000, totalPrice: 1200, commission: 200, totalCost: 7000, ...extra,
+  subTotalPrice: 1000, totalPrice: 1200, shippingFees: 0, totalCost: 7000, ...extra,
 });
 const at = (iso: string) => new Date(iso);
 const NOW = at("2026-10-12T00:00:00.000Z"); // 2 days after the due date
@@ -40,7 +40,10 @@ describe("delivery_delay", () => {
     expect(pct("cost")).toBe(700);
     expect(pct("subtotal")).toBe(100);
     expect(pct("total")).toBe(120);
-    expect(pct("commission")).toBe(20);
+    // the «commission» basis is the profit margin shown on the order screen: price + shipping − cost = 1000 + 250 − 800 = 450
+    expect(calculateFineForRule(rule({ amountType: "percent", amount: 10, basis: "commission" }), order({ shippingFees: 250, totalCost: 800 }), NOW)).toBe(45);
+    // a negative margin never produces a fine
+    expect(pct("commission")).toBe(0);
     expect(calculateFineForRule(rule({ amountType: "percent", amount: 0.33, basis: "total" }), order({ totalPrice: 333.33 }), NOW)).toBe(1.1);
   });
   test("cap limits the whole accumulated amount, null cap means unlimited", () => {

@@ -57,7 +57,7 @@ describe("fines treat new variants like their closest legacy status", () => {
   };
   const order: FineOrder = {
     status: 2, orderDate: "2026-10-01T00:00:00.000Z", expectedDeliveryDate: "2026-10-05T00:00:00.000Z",
-    deliveryDate: null, updatedAt: "2026-10-08T00:00:00.000Z", subTotalPrice: 1000, totalPrice: 1000, commission: 0, totalCost: 0,
+    deliveryDate: null, updatedAt: "2026-10-08T00:00:00.000Z", subTotalPrice: 1000, totalPrice: 1000, shippingFees: 0, totalCost: 0,
   };
   const now = new Date("2026-10-10T00:00:00.000Z");
   it("late_cancellation applies to cancel_* variants but not reject_*", () => {

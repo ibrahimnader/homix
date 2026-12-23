@@ -5,6 +5,7 @@ import { sequelize } from "../../infrastructure/database";
 import { asyncHandler, validateRequest } from "../../shared/http";
 import { ConflictError, NotFoundError, ValidationError } from "../../shared/errors";
 import { toDateRangeBoundary } from "../shipments/shipment.helpers";
+import { profitMargin } from "./fine-calculation";
 
 const verifyToken = require("../../../app/middlewares/protectApi");
 const isNotVendor = require("../../../app/middlewares/isNotVendor");
@@ -172,13 +173,13 @@ fineRouter.post("/records/manual", requirePermission("finance_settle"), validate
     if (!rule) throw new NotFoundError("القاعدة غير موجودة أو تم حذفها");
     if (!rule.active) throw new ConflictError("هذه القاعدة معطّلة، من فضلك فعّلها أولًا ثم أعد المحاولة");
     if (rule.trigger !== "manual") throw new ValidationError("يمكن تطبيق القواعد اليدوية فقط من هذا الإجراء");
-    const orders = await sequelize.query<any>(`SELECT id, "subTotalPrice", "totalPrice", commission, "totalCost" FROM orders WHERE ${orderId ? "id = :orderId" : "code = :operationNumber"} AND "deletedAt" IS NULL ORDER BY id LIMIT 2 FOR UPDATE`, { replacements: orderId ? { orderId } : { operationNumber }, transaction, type: QueryTypes.SELECT });
+    const orders = await sequelize.query<any>(`SELECT id, "subTotalPrice", "totalPrice", "shippingFees", "totalCost" FROM orders WHERE ${orderId ? "id = :orderId" : "code = :operationNumber"} AND "deletedAt" IS NULL ORDER BY id LIMIT 2 FOR UPDATE`, { replacements: orderId ? { orderId } : { operationNumber }, transaction, type: QueryTypes.SELECT });
     if (!orders.length) throw new NotFoundError("لا يوجد طلب بهذا الرقم، من فضلك راجع رقم العملية");
     if (orders.length > 1) throw new ConflictError("يوجد أكثر من طلب بنفس رقم العملية، من فضلك تواصل مع الدعم الفني");
     const [order] = orders;
     const [existing] = await sequelize.query<any>('SELECT id FROM fine_records WHERE "ruleId" = :ruleId AND "orderId" = :orderId', { replacements: { ruleId, orderId: order.id }, transaction, type: QueryTypes.SELECT });
     if (existing) throw new ConflictError("تم تطبيق هذه القاعدة على هذا الطلب من قبل");
-    const basis = { subtotal: order.subTotalPrice, total: order.totalPrice, commission: order.commission, cost: order.totalCost }[rule.basis as "subtotal" | "total" | "commission" | "cost"];
+    const basis = { subtotal: order.subTotalPrice, total: order.totalPrice, commission: profitMargin(order), cost: order.totalCost }[rule.basis as "subtotal" | "total" | "commission" | "cost"];
     const unit = rule.amountType === "percent" ? (Number(basis) || 0) * Number(rule.amount) / 100 : Number(rule.amount);
     const amount = Math.round(Math.min(Math.max(unit, 0), rule.maxAmount == null ? Infinity : Number(rule.maxAmount)) * 100) / 100;
     if (amount <= 0) throw new ValidationError("قيمة الغرامة المحسوبة لهذا الطلب تساوي صفرًا، لذلك لم يتم تطبيقها");

@@ -46,7 +46,7 @@ const logQuery = z.object({
 });
 
 type OrderRow = { id: number; orderNumber?: string | null; status: number; shipmentStatus: number | null; confirmationStatus: number | null; manufactureStatus: number | null; scheduleStatus: number | null };
-type LineRow = { orderId: number; productId: number; sku: string | null; quantity: number };
+type LineRow = { orderId: number; productId: number; sku: string | null; quantity: number; vendorId: number | null };
 
 export const reassignmentRouter = express.Router();
 
@@ -135,8 +135,9 @@ reassignmentRouter.get("/candidates", requirePermission("ship_view"), validateRe
   `, { replacements: { sourceOrderId, exact: q, prefix: `${escaped}%`, contains: `%${escaped}%` }, type: QueryTypes.SELECT });
   const ids = rows.map((row) => row.id);
   const lines = ids.length ? await sequelize.query<LineRow>(`
-    SELECT "orderId", "productId", sku, quantity FROM "orderLines"
-    WHERE "orderId" IN (:ids) AND "deletedAt" IS NULL ORDER BY id
+    SELECT line."orderId", line."productId", line.sku, line.quantity, product."vendorId"
+    FROM "orderLines" line LEFT JOIN products product ON product.id = line."productId"
+    WHERE line."orderId" IN (:ids) AND line."deletedAt" IS NULL ORDER BY line.id
   `, { replacements: { ids: [sourceOrderId, ...ids] }, type: QueryTypes.SELECT }) : [];
   const sourceLines = ids.length ? lines.filter((line) => line.orderId === sourceOrderId) : [];
   const prior = ids.length ? await sequelize.query<{ id: number }>(`
@@ -241,8 +242,9 @@ reassignmentRouter.post("/", requirePermission("ship_edit"), validateRequest({ b
     if (prior.length) throw new ConflictError("One of these orders has already been reassigned");
 
     const lines = await sequelize.query<LineRow>(`
-      SELECT "orderId", "productId", sku, quantity FROM "orderLines"
-      WHERE "orderId" IN (:ids) AND "deletedAt" IS NULL ORDER BY id
+      SELECT line."orderId", line."productId", line.sku, line.quantity, product."vendorId"
+      FROM "orderLines" line LEFT JOIN products product ON product.id = line."productId"
+      WHERE line."orderId" IN (:ids) AND line."deletedAt" IS NULL ORDER BY line.id
     `, { replacements: { ids: [input.sourceOrderId, targetOrderId] }, transaction, type: QueryTypes.SELECT });
     const oldLines = lines.filter((line) => line.orderId === input.sourceOrderId);
     const newLines = lines.filter((line) => line.orderId === targetOrderId);

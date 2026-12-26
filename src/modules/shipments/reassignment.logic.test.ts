@@ -29,3 +29,26 @@ describe("reassignment candidate eligibility", () => {
     expect(reassignmentCandidateReason({ ...base, targetLines: [{ ...source[0]!, quantity: 9 }] })).toBe("item_mismatch");
   });
 });
+
+describe("sameReassignmentItem with a duplicated catalogue product", () => {
+  const source = [{ productId: 264943, sku: "1039@WOD19", quantity: 1, vendorId: 193202 }];
+
+  it("accepts the same SKU, quantity and vendor even when the product row is a duplicate (different productId)", () => {
+    expect(sameReassignmentItem(source, [{ productId: 266012, sku: "1039@WOD19", quantity: 1, vendorId: 193202 }])).toBe(true);
+  });
+
+  it("still refuses a different SKU, quantity or vendor", () => {
+    expect(sameReassignmentItem(source, [{ productId: 266012, sku: "1019@WOD11", quantity: 1, vendorId: 193202 }])).toBe(false);
+    expect(sameReassignmentItem(source, [{ productId: 266012, sku: "1039@WOD19", quantity: 2, vendorId: 193202 }])).toBe(false);
+    expect(sameReassignmentItem(source, [{ productId: 266012, sku: "1039@WOD19", quantity: 1, vendorId: 999 }])).toBe(false);
+  });
+
+  it("does not trust a blank SKU or an unknown vendor to bridge two different product rows", () => {
+    expect(sameReassignmentItem([{ productId: 1, sku: "", quantity: 1, vendorId: 5 }], [{ productId: 2, sku: "", quantity: 1, vendorId: 5 }])).toBe(false);
+    expect(sameReassignmentItem([{ productId: 1, sku: "A", quantity: 1, vendorId: null }], [{ productId: 2, sku: "A", quantity: 1, vendorId: null }])).toBe(false);
+  });
+
+  it("makes the candidate eligible, so the picker no longer shows the red mismatch for it", () => {
+    expect(reassignmentCandidateReason({ targetIsFinal: false, alreadyReassigned: false, sourceLines: source, targetLines: [{ productId: 266012, sku: "1039@WOD19", quantity: 1, vendorId: 193202 }] })).toBeNull();
+  });
+});

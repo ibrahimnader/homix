@@ -63,7 +63,7 @@ export class InvoiceIssuesRepository {
       lines.push(...await sequelize.query<IssueLine>(
         `SELECT id, "invoiceId", "orderId", "operationNumber", "orderNumber", state, "isWarehouseDelivery", "collectionTotal", "warehouseCost", fines,
                 "vendorShippingCost", "vendorDue", "companyDue", "companyDueKind", "finesOverride", "vendorDueOverride", "companyDueOverride",
-                "warehouseCostOverride", "collectionOverride", "vendorShippingCostOverride"
+                "warehouseCostOverride", "collectionOverride", "vendorShippingCostOverride", "paymentStatusLabel"
          FROM financial_invoice_lines WHERE "invoiceId" IN (:part)`,
         { replacements: { part }, type: QueryTypes.SELECT },
       ));

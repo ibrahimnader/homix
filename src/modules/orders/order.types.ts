@@ -129,6 +129,8 @@ export type OrderFinancialReportOrderRow = {
   collectionTotal: number;
   companyDue: number;
   companyDueKind: CompanyDueKind;
+  /** a cancelled/rejected order carried by its fine alone: every amount is 0 except `fines` (charged to the seller) */
+  fineOnly?: boolean;
   fines: number;
   id: number;
   operationNumber: string;

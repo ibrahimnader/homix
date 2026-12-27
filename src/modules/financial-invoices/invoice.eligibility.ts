@@ -39,3 +39,10 @@ export const BILLABLE_SQL_REPLACEMENTS = {
 /** SQL twin of isBillableOrder for an `orders` row aliased `alias` (NULL deliveryBy = not a Homix delivery). */
 export const billableOrderSql = (alias = "o"): string =>
   `(${alias}.status IN (:billable) AND (${alias}."deliveryBy" IS DISTINCT FROM :homixDeliveryBy OR ${alias}."shipmentStatus" = :shipmentDelivered))`;
+
+/**
+ * A cancelled/rejected order never becomes a delivered line, but its fine is still owed by the seller: the report carries it as a
+ * «fine only» line (every amount 0, the fines the only value) marked with this label. Such a line is expected to sit on a closed order.
+ */
+export const FINE_ONLY_LINE_LABEL = "غرامة على طلب ملغي";
+export const isFineOnlyLine = (line: { paymentStatusLabel?: unknown }): boolean => String(line.paymentStatusLabel ?? "") === FINE_ONLY_LINE_LABEL;

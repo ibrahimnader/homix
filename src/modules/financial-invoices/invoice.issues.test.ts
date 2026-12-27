@@ -87,6 +87,14 @@ describe("detectInvoiceIssues", () => {
     expect(types(run(base, l(), new Map([[10, { ...liveOk, deliveryBy: 2 }]])))).toEqual(["order_changed"]);
   });
 
+  test("7b: a fine-only line sits on a cancelled order on purpose and is not «order changed»", () => {
+    const base = [inv(1, 1, "2026-10-28", { netAmount: -500 })];
+    const fineOnly = [ln(1, 10, "OP1", { collectionTotal: 0, companyDue: 0, companyDueKind: "vendorOwes", fines: 500, paymentStatusLabel: "غرامة على طلب ملغي", vendorDue: 0, warehouseCost: 0 })];
+    expect(types(run(base, fineOnly, new Map([[10, { ...liveOk, status: 4 }]])))).toEqual([]);
+    const regular = [ln(1, 10, "OP1", { fines: 500, vendorDue: 0 })];
+    expect(types(run(base, regular, new Map([[10, { ...liveOk, status: 4 }]])))).toContain("order_changed");
+  });
+
   test("8: net drift", () => {
     const lines = [ln(1, 10, "OP1", { vendorDue: 100 })];
     const issues = run([inv(1, 1, "2026-10-28", { netAmount: 90 })], lines);

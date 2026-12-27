@@ -3,7 +3,7 @@
  * No IO here: the repo loads the rows, this file only decides what is wrong.
  */
 import { INVOICE_STATUS_LABELS, LINE_STATE, type InvoiceStatus } from "./invoice.constants";
-import { isHomixDelivery, notBillableReason } from "./invoice.eligibility";
+import { isFineOnlyLine, isHomixDelivery, notBillableReason } from "./invoice.eligibility";
 import { computeTotals, countsTowardCompanyDue, effectiveLineCents } from "./invoice.logic";
 import { toCents } from "./invoice.money";
 import type { AdjustmentRow, InvoiceRow, LineRow } from "./invoice.types";
@@ -36,7 +36,7 @@ const SEVERITY: Record<IssueType, IssueSeverity> = {
 export type IssueInvoice = Pick<InvoiceRow, "id" | "code" | "vendorId" | "status" | "periodEnd" | "netAmount" | "billingDay"> & { vendorName?: string | null };
 export type IssueLine = Pick<LineRow, "id" | "invoiceId" | "orderId" | "operationNumber" | "orderNumber" | "state" | "isWarehouseDelivery"
   | "fines" | "vendorDue" | "companyDue" | "finesOverride" | "vendorDueOverride" | "companyDueOverride" | "collectionTotal" | "warehouseCost" | "vendorShippingCost">
-  & Partial<Pick<LineRow, "warehouseCostOverride" | "vendorShippingCostOverride" | "collectionOverride" | "companyDueKind">>;
+  & Partial<Pick<LineRow, "warehouseCostOverride" | "vendorShippingCostOverride" | "collectionOverride" | "companyDueKind" | "paymentStatusLabel">>;
 export type LiveOrder = {
   /** vendor of the order's CURRENT first live order line's product (the vendor the financial report bills the order to) */
   currentVendorId?: number | string | null;
@@ -203,7 +203,7 @@ export const detectInvoiceIssues = (input: DetectInput): InvoiceIssue[] => {
     let reason: string | null = null;
     if (!live || live.deletedAt) reason = "الطلب اتحذف";
     else {
-      const notBillable = notBillableReason(live);
+      const notBillable = isFineOnlyLine(line) ? null : notBillableReason(live);
       if (notBillable === "order_not_delivered") reason = "الطلب لم يعد مسلّمًا (اتلغى أو اتغيّرت حالته)";
       else if (notBillable === "shipment_not_delivered") reason = "حالة شحنة الطلب لم تعد «تم التسليم» (توصيل هوميكس) — الطلب لم يعد قابلاً للفوترة";
     }

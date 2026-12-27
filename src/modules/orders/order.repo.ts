@@ -1,12 +1,14 @@
 import moment from "moment-timezone";
 import { buildOrderNumberCondition } from "./order-number-filter";
-import { col, fn, literal, Op } from "sequelize";
+import { col, fn, literal, Op, QueryTypes } from "sequelize";
 
+import { FINE_ONLY_LINE_LABEL } from "../financial-invoices/invoice.eligibility";
 import { governorateDisplayLabel } from "../../shared/governorate/governorate.resolver";
 
 import {
   CONFIRMATION_STATUS_ARABIC,
   DELIVERY_BY,
+  CLOSED_ORDER_STATUSES,
   DELIVERY_BY_ARABIC,
   DELIVERY_STATUS,
   MANUFACTURE_STATUS_ARABIC,
@@ -1043,6 +1045,29 @@ export class OrderRepository {
     };
   }
 
+  /** Cancelled/rejected orders carrying an active (not waived) fine whose latest fine was applied inside [start, end]. */
+  private async listFineOnlyOrders(start: Date, end: Date, vendorId: number | null): Promise<Array<Record<string, unknown>>> {
+    return sequelize.query(`
+      SELECT o.id, o.code, o."orderNumber", o.name, o."deliveryBy", f.amount::float AS "fineAmount",
+             first_line."productId", first_line.sku, vendor.id AS "vendorId", vendor.name AS "vendorName"
+      FROM orders o
+      JOIN (
+        SELECT "orderId", SUM(amount) AS amount, MAX("appliedAt") AS "placedAt"
+        FROM fine_records WHERE "waivedAt" IS NULL GROUP BY "orderId"
+      ) f ON f."orderId" = o.id
+      JOIN LATERAL (
+        SELECT line."productId", line.sku, product."vendorId"
+        FROM "orderLines" line JOIN products product ON product.id = line."productId"
+        WHERE line."orderId" = o.id AND line."deletedAt" IS NULL ORDER BY line.id LIMIT 1
+      ) first_line ON TRUE
+      JOIN vendors vendor ON vendor.id = first_line."vendorId"
+      WHERE o."deletedAt" IS NULL AND o.status IN (:closed)
+        AND f."placedAt" >= :start AND f."placedAt" <= :end
+        AND (:vendorId::int IS NULL OR vendor.id = :vendorId::int)
+      ORDER BY f."placedAt", o.id
+    `, { replacements: { closed: [ORDER_STATUS.CANCELED, ...CLOSED_ORDER_STATUSES], end, start, vendorId }, type: QueryTypes.SELECT }) as Promise<Array<Record<string, unknown>>>;
+  }
+
   public async getFinancialReport(query: OrderFinancialReportQuery, scopedVendorId?: number | null): Promise<OrderFinancialReportResponse> {
     const hasCustomRange = isValidDate(query.startDate) && isValidDate(query.endDate);
     const cycleRange = hasCustomRange
@@ -1232,6 +1257,51 @@ export class OrderRepository {
         });
         warehouseRow.orders.push(orderDetail);
       }
+    }
+
+    /* A cancelled/rejected order never reaches the invoice as a delivery, but its fine is owed by the seller all the same: each
+       one enters the cycle in which its fines were applied as a «fine only» line — every amount 0, the fines the only value. */
+    for (const fineOrder of await this.listFineOnlyOrders(cycleRange.start.utc().toDate(), cycleRange.end.utc().toDate(), effectiveVendorId)) {
+      const fines = Math.round(toNumber(fineOrder.fineAmount) * 100) / 100;
+      if (fines <= 0) continue;
+      const vendorId = toNumber(fineOrder.vendorId);
+      const vendorName = toText(fineOrder.vendorName, "غير محدد");
+      const vendorKey = String(vendorId);
+      const isWarehouseDelivery = toNumber(fineOrder.deliveryBy) === DELIVERY_BY.HOMIX;
+      const companyDueKind: CompanyDueKind = isWarehouseDelivery ? "margin" : "vendorOwes";
+      const orderId = toNumber(fineOrder.id);
+      const orderDetail = {
+        collectionTotal: 0,
+        companyDue: 0,
+        companyDueKind,
+        fineOnly: true,
+        fines,
+        id: orderId,
+        operationNumber: toText(fineOrder.code),
+        orderId,
+        orderNumber: toText(fineOrder.orderNumber, toText(fineOrder.name)),
+        paymentStatus: null,
+        paymentStatusLabel: FINE_ONLY_LINE_LABEL,
+        productCode: toText(fineOrder.sku),
+        productId: toNumber(fineOrder.productId) || null,
+        shipmentId: isWarehouseDelivery ? orderId : null,
+        vendorDue: 0,
+        vendorShippingCost: 0,
+        warehouseCost: 0,
+      };
+      const values = {
+        collectionTotal: 0, companyDue: 0, companyDueKind, fines, margin: 0, ordersCount: 1, vendorDue: 0, vendorShippingCost: 0, warehouseCost: 0,
+      };
+      const fullRow = fullInvoiceRows.get(vendorKey) ?? createFinancialRow(vendorId, vendorName);
+      fullInvoiceRows.set(vendorKey, fullRow);
+      appendFinancialRow(fullInvoiceSummary, fullRow, values);
+      fullRow.orders.push(orderDetail);
+      const tabRows = isWarehouseDelivery ? warehouseDeliveryRows : vendorDeliveryRows;
+      const tabSummary = isWarehouseDelivery ? warehouseDeliveriesSummary : vendorDeliveriesSummary;
+      const tabRow = tabRows.get(vendorKey) ?? createFinancialRow(vendorId, vendorName);
+      tabRows.set(vendorKey, tabRow);
+      appendFinancialRow(tabSummary, tabRow, values);
+      tabRow.orders.push(orderDetail);
     }
 
     for (const target of [

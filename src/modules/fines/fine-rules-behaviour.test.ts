@@ -77,17 +77,20 @@ describe("delivery_delay", () => {
 
 describe("late_cancellation", () => {
   const late = rule({ trigger: "late_cancellation" });
-  test("charged only for canceled orders (4 and cancel variants 9-15) canceled after due date + grace", () => {
-    [4, 9, 10, 11, 12, 13, 14, 15].forEach((status) => expect(calculateFineForRule(late, order({ status }), NOW)).toBe(100));
-    expect(calculateFineForRule(late, order({ status: 4, updatedAt: "2026-10-09T00:00:00.000Z" }), NOW)).toBe(0);
-    expect(calculateFineForRule({ ...late, graceHours: 72 }, order({ status: 4 }), NOW)).toBe(0);
+  test("charged only for «ملغي بعد التصنيع (بسبب التأخر)» (14), canceled after due date + grace", () => {
+    expect(calculateFineForRule(late, order({ status: 14 }), NOW)).toBe(100);
+    expect(calculateFineForRule(late, order({ status: 14, updatedAt: "2026-10-09T00:00:00.000Z" }), NOW)).toBe(0);
+    expect(calculateFineForRule({ ...late, graceHours: 72 }, order({ status: 14 }), NOW)).toBe(0);
+  });
+  test("every other cancellation reason is not a delay cancellation: plain cancel (4), 9-13, 15", () => {
+    [4, 9, 10, 11, 12, 13, 15].forEach((status) => expect(calculateFineForRule(late, order({ status }), NOW)).toBe(0));
   });
   test("reject variants 16/17 and live statuses are not cancellations", () => {
     [16, 17, 1, 2, 3, 5, 6, 7, 8].forEach((status) => expect(calculateFineForRule(late, order({ status }), NOW)).toBe(0));
   });
   test("daily is counted up to the cancel moment, frozen afterwards", () => {
     const daily = { ...late, frequency: "daily" as const, amount: 10 };
-    expect(calculateFineForRule(daily, order({ status: 4 }), at("2027-01-01T00:00:00.000Z"))).toBe(20);
+    expect(calculateFineForRule(daily, order({ status: 14 }), at("2027-01-01T00:00:00.000Z"))).toBe(20);
   });
 });
 

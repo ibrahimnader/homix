@@ -60,9 +60,10 @@ describe("fines treat new variants like their closest legacy status", () => {
     deliveryDate: null, updatedAt: "2026-10-08T00:00:00.000Z", subTotalPrice: 1000, totalPrice: 1000, shippingFees: 0, totalCost: 0,
   };
   const now = new Date("2026-10-10T00:00:00.000Z");
-  it("late_cancellation applies to cancel_* variants but not reject_*", () => {
+  it("late_cancellation applies to «cancelled because of the delay» only, not to other cancellations nor reject_*", () => {
     const rule = { ...base, trigger: "late_cancellation" } as FineRule;
-    expect(calculateFineForRule(rule, { ...order, status: ORDER_STATUS.CANCELED }, now)).toBe(100);
+    expect(calculateFineForRule(rule, { ...order, status: ORDER_STATUS.CANCELED }, now)).toBe(0);
+    expect(calculateFineForRule(rule, { ...order, status: ORDER_STATUS.CANCELED_AFTER_MFG_CHANGED_MIND }, now)).toBe(0);
     expect(calculateFineForRule(rule, { ...order, status: ORDER_STATUS.CANCELED_AFTER_MFG_DELAY }, now)).toBe(100);
     expect(calculateFineForRule(rule, { ...order, status: ORDER_STATUS.REJECTED_AFTER_MFG_MISMATCH }, now)).toBe(0);
   });

@@ -1,8 +1,6 @@
 import { CLOSED_ORDER_STATUSES, ORDER_STATUS, SHIPMENTS_STATUS } from "../../../config/constants";
 
-/* New cancel/reject variants (order ids 9-17, shipment ids 13-21) behave like the
-   closest legacy status: cancel_* ~ CANCELED, reject_* ~ shipment REJECTED. */
-const CANCELED_ORDER_VARIANTS: number[] = CLOSED_ORDER_STATUSES.filter((id: number) => id !== ORDER_STATUS.REJECTED_AFTER_MFG_MISMATCH && id !== ORDER_STATUS.REJECTED_AFTER_MFG_NOT_SUITABLE);
+/* New reject variants (shipment ids 20-21) behave like shipment REJECTED. */
 const REJECTED_SHIPMENT_VARIANTS: number[] = [SHIPMENTS_STATUS.REJECTED_AFTER_MFG_MISMATCH, SHIPMENTS_STATUS.REJECTED_AFTER_MFG_NOT_SUITABLE];
 
 export type FineRule = {
@@ -47,7 +45,9 @@ export const profitMargin = (order: { subTotalPrice?: unknown; shippingFees?: un
 export function calculateFineForRule(rule: FineRule, order: FineOrder, now = new Date()): number {
   if (!rule.active || rule.deletedAt || new Date(rule.effectiveFrom).getTime() > now.getTime()) return 0;
   if (rule.trigger === "manual") return 0;
-  if (rule.trigger === "late_cancellation" && Number(order.status) !== 4 && !CANCELED_ORDER_VARIANTS.includes(Number(order.status))) return 0;
+  /* «إلغاء نتيجة لتأخير التسليم» is charged ONLY for «ملغي بعد التصنيع (بسبب التأخر)»; every other cancellation reason
+     (plain cancel, no response, changed mind, special, fake order...) is not a delay cancellation and carries no such fine. */
+  if (rule.trigger === "late_cancellation" && Number(order.status) !== ORDER_STATUS.CANCELED_AFTER_MFG_DELAY) return 0;
   if (rule.trigger === "customer_refusal" && Number(order.shipmentStatus) !== 6 && !REJECTED_SHIPMENT_VARIANTS.includes(Number(order.shipmentStatus))) return 0;
   const due = order.expectedDeliveryDate && new Date(order.expectedDeliveryDate);
   if (!due || !Number.isFinite(due.getTime())) return 0;
